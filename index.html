@@ -557,16 +557,15 @@
       </select>
 
       <div id="boxCloudTts" style="display:none">
-        <label class="field">云端中文音色</label>
+        <label class="field">云端中文音色（标准普通话）</label>
         <select id="setCloudVoiceZh"></select>
-        <label class="field">云端英文音色</label>
+        <label class="field">云端英文音色（标准美式英语）</label>
         <select id="setCloudVoiceEn"></select>
-        <p class="muted" style="margin:6px 0 0">用「AI 设置」里的<b>千问 Key</b>，不用另填；按字符计费，听写用词量很小。第一次约 0.5 秒，之后自动缓存；断网或出错会自动改用系统音色。</p>
+        <p class="muted" style="margin:6px 0 0">用「AI 设置」里的<b>千问 Key</b>，不用另填；按字符计费，听写用词量很小。第一次约 0.5 秒，之后自动缓存；断网或出错会自动改用系统音色。<br>云端音色按语言分开：中文只用普通话音色、英文只用美语音色，不会互相串味（口音就是这么来的）。</p>
         <details style="margin-top:8px">
           <summary class="muted">高级</summary>
           <input type="text" id="setTtsModel" placeholder="云端模型（默认 qwen3-tts-flash）">
           <input type="text" id="setTtsEndpoint" placeholder="接口地址（默认阿里云百炼）">
-          <input type="text" id="setTtsCustomVoice" placeholder="自定义音色 ID（填了就优先用，中英文都用它）">
         </details>
       </div>
 
@@ -580,6 +579,7 @@
       <div class="row" style="margin-top:10px">
         <button class="btn ghost" id="btnVoiceTestZh">试听中文</button>
         <button class="btn ghost" id="btnVoiceTestEn">试听英文</button>
+        <button class="btn ghost" id="btnVoiceStandard">恢复标准音色</button>
       </div>
       <p class="muted" id="voiceHint" style="margin:6px 0 0"></p>
     </div>
@@ -1877,6 +1877,24 @@ function summaryText(stats) {
 // =====================================================================
 // ===== 朗读引擎（SpeechSynthesis） =====
 // =====================================================================
+// 云端音色白名单：第一项是传给接口的 voice 参数，第二项是下拉里显示的名字。
+// ⚠️ 只放「标准普通话」和「标准美式英语」两个列表：
+//   千问自带的方言音色（上海/北京/四川/陕西/粤语…）读普通话时口音很重，
+//   Jennifer/Ryan 这类英语音色读中文、Cherry 这类中文音色读英语也会串味。
+//   2026-11-26 用户明确要求「只要标准普通话 + 标准英语」，所以下拉里不再提供方言。
+//   （音色参数见 https://www.alibabacloud.com/help/en/model-studio/qwen-tts-voice-list）
+const CLOUD_VOICES_ZH = [
+  ["Cherry", "Cherry 芊悦 · 女声（标准普通话，推荐）"],
+  ["Serena", "Serena 苏瑶 · 女声（标准普通话，温柔）"],
+  ["Neil", "Neil · 男声（播音腔，吐字最清楚）"]
+];
+const CLOUD_VOICES_EN = [
+  ["Jennifer", "Jennifer 詹妮弗 · 美式女声（标准美音，推荐）"],
+  ["Aiden", "Aiden · 美式男声（清晰自然）"]
+];
+// 刻意不提供：Ethan（官方注明「略带北方口音」）、Ryan（语气像说唱，偏夸张）、
+// 以及全部方言音色 —— 它们都会被用户听成「有口音 / 奇怪」。
+const TTS_VOICE_ZH_STD = "Cherry", TTS_VOICE_EN_STD = "Jennifer";
 let _voices = [];
 function loadVoices() {
   _voices = window.speechSynthesis ? speechSynthesis.getVoices() : [];
@@ -1898,6 +1916,10 @@ function voiceScore(v) {
   if (/google/.test(n)) s += 50;      // Chrome：Google 普通话（网络音色）
   if (/xiaoxiao|yunxi|yunyang|xiaoyi|yunjian|tingting|ting-ting|meijia|sinji|yu-shu|siri/.test(n)) s += 40;
   if (/espeak|compact|robot|pico/.test(n)) s -= 200;
+  // 方言 / 台湾腔 / 粤语：排到最后，别让「自动」挑中（用户只要标准普通话 + 标准英语）
+  if (/cantonese|粵|粤|taiwan|台灣|台湾|hong kong|hongkong|shanghai|上海|sichuan|四川|shensi|shaanxi|陕西|tianjin|天津|minnan|闽南|nanjing|南京|hokkien|hakka|客家/.test(n)) s -= 150;
+  // 非美音的英文（印度 / 澳洲 / 南非 / 爱尔兰等）同样降权；英音可以接受但排在美音之后
+  if (/india|indian|en-in|australia|en-au|south africa|en-za|ireland|en-ie|singapore|en-sg/.test(n)) s -= 120;
   if (v.localService === false) s += 30;   // 云端音色普遍比本地 SAPI 自然
   return s;
 }
@@ -1918,9 +1940,12 @@ function pickVoice(lang) {
   // 设置页手选的音色优先（存 voiceURI；换设备后找不到就退回自动）
   const key = lang === "en" ? read().settings.voiceEn : read().settings.voiceZh;
   if (key) {
+    // ⚠️ 只在同语言里找：换设备后旧 URI 可能正好撞上另一门语言的音色，
+    //    那样「中文用英文音色读」就会读出满口口音
+    const sameLang = v => v.lang && v.lang.replace("_", "-").toLowerCase().startsWith(lang);
     const chosen = list.find(v => v.voiceURI === key) ||
                    list.find(v => v.name === key) ||
-                   _voices.find(v => v.voiceURI === key);
+                   _voices.find(v => v.voiceURI === key && sameLang(v));
     if (chosen) return chosen;
   }
   return list[0];   // = 自然度最高的那个
@@ -1938,26 +1963,7 @@ let _speechWarned = false;  // 「读不出声音」的提示只弹一次
 // ===== 云端朗读（千问 TTS）=====
 const TTS_ENDPOINT = "https://dashscope.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation";
 const DEFAULT_TTS_MODEL = "qwen3-tts-flash";
-// qwen3-tts-flash 的系统音色：第一项是传给接口的 ID，第二项是下拉里显示的名字
-const CLOUD_VOICES = [
-  ["Cherry", "Cherry 芊悦 · 女声（默认）"],
-  ["Ethan", "Ethan 晨煦 · 男声"],
-  ["Nofish", "Nofish 不吃鱼 · 男声"],
-  ["Jennifer", "Jennifer 詹妮弗 · 美式女声"],
-  ["Ryan", "Ryan 甜茶 · 美式男声"],
-  ["Katerina", "Katerina 卡捷琳娜 · 女声"],
-  ["Elias", "Elias 墨讲师 · 男声"],
-  ["Jada", "Jada 上海-阿珍 · 上海话女声"],
-  ["Dylan", "Dylan 北京-晓东 · 北京话男声"],
-  ["Sunny", "Sunny 四川-晴儿 · 四川话女声"],
-  ["Li", "Li 南京-老李 · 南京话男声"],
-  ["Marcus", "Marcus 陕西-秦川 · 陕西话男声"],
-  ["Roy", "Roy 闽南-阿杰 · 闽南话男声"],
-  ["Peter", "Peter 天津-李彼得 · 天津话男声"],
-  ["Rock", "Rock 粤语-阿强 · 粤语男声"],
-  ["Kiki", "Kiki 粤语-阿清 · 粤语女声"],
-  ["Eric", "Eric 四川-程川 · 四川话男声"]
-];
+// 音色白名单见上面「朗读引擎」开头（CLOUD_VOICES_ZH / CLOUD_VOICES_EN）
 // 5ms 静音 wav：iOS 必须先在用户手势里 play 一次音频，之后计时器里才放得出来
 const SILENT_WAV = "data:audio/wav;base64,UklGRkwAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YSgAAACAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICA";
 let _cloudAudio = null, _cloudUnlocked = false, _cloudStop = null, _cloudWarned = false;
@@ -1970,18 +1976,33 @@ function ttsConf() {
     endpoint: (s.ttsEndpoint || "").trim() || TTS_ENDPOINT,
     model: (s.ttsModel || "").trim() || DEFAULT_TTS_MODEL,
     key: visionConf().key,                  // 和拍照批改共用千问 Key
-    custom: (s.ttsCustomVoice || "").trim(),
-    voiceZh: s.ttsVoiceZh || "Cherry",
-    voiceEn: s.ttsVoiceEn || "Jennifer"
+    voiceZh: s.ttsVoiceZh || TTS_VOICE_ZH_STD,
+    voiceEn: s.ttsVoiceEn || TTS_VOICE_EN_STD
   };
 }
+/** 云端的音色 ID：严格按语言取，绝不跨语言复用同一个音色（跨语言＝必然带口音） */
 function cloudVoiceId(lang) {
   const c = ttsConf();
-  return c.custom || (lang === "en" ? c.voiceEn : c.voiceZh);
+  const std = lang === "en" ? CLOUD_VOICES_EN : CLOUD_VOICES_ZH;
+  const want = lang === "en" ? c.voiceEn : c.voiceZh;
+  return std.some(v => v[0] === want) ? want : (lang === "en" ? TTS_VOICE_EN_STD : TTS_VOICE_ZH_STD);
+}
+/** 旧设置里可能存着方言音色 / 自定义音色 → 一次性恢复成标准音色 */
+function standardizeTtsVoices() {
+  const st = read(), s = st.settings || {};
+  const patch = {};
+  if (!CLOUD_VOICES_ZH.some(v => v[0] === s.ttsVoiceZh)) patch.ttsVoiceZh = TTS_VOICE_ZH_STD;
+  if (!CLOUD_VOICES_EN.some(v => v[0] === s.ttsVoiceEn)) patch.ttsVoiceEn = TTS_VOICE_EN_STD;
+  if (s.ttsCustomVoice) patch.ttsCustomVoice = "";   // 一个音色管中英两门＝必有一门带口音，停用
+  if (!Object.keys(patch).length) return false;
+  st.settings = Object.assign({}, s, patch);
+  save(st);
+  return true;
 }
 
 // ---- 合成结果缓存：存音频 URL（接口给的 URL 有效期 24 小时）----
-const TTS_CACHE_KEY = "dictation-tts-cache-v1";
+// v2：音色规则改过（去方言），旧缓存里的音频不再复用
+const TTS_CACHE_KEY = "dictation-tts-cache-v2";
 let _ttsCache = null;
 function ttsCache() {
   if (_ttsCache) return _ttsCache;
@@ -2001,6 +2022,11 @@ function ttsCacheSet(k, url, exp) {
   const keys = Object.keys(c);
   if (keys.length > 400) keys.slice(0, keys.length - 400).forEach(x => delete c[x]);
   try { localStorage.setItem(TTS_CACHE_KEY, JSON.stringify(c)); } catch (_) {}
+}
+/** 清空云端音频缓存（换音色 / 换模型 / 恢复标准音色后，别让旧口音的音频再被放出来） */
+function dropTtsCache() {
+  _ttsCache = {};
+  try { localStorage.removeItem(TTS_CACHE_KEY); } catch (_) {}
 }
 /** 长文本切段（接口单次上限 600 字） */
 function splitTtsText(text, max) {
@@ -2061,7 +2087,9 @@ function playCloudUrl(url, rate, token) {
     try { a.pause(); } catch (_) {}
     a.volume = 1;
     a.src = url;
-    // 听写里的「语速」继续生效：0.5~2 倍，浏览器会尽量保持音高
+    // 听写里的「语速」继续生效：0.5~2 倍。
+    // 必须显式保持音高，否则 0.8 倍速会把声音压成「怪怪的粗声」，听着就像换了个人 / 带口音
+    try { a.preservesPitch = true; a.mozPreservesPitch = true; a.webkitPreservesPitch = true; } catch (_) {}
     a.playbackRate = Math.min(2, Math.max(0.5, Number(rate) || 1));
     try {
       const p = a.play();
@@ -2114,8 +2142,12 @@ function speakSystem(text, lang, rate) {
     const u = new SpeechSynthesisUtterance(String(text));
     u.lang = lang === "en" ? "en-US" : "zh-CN";
     u.rate = rate || 1;
+    u.pitch = 1;   // 有些系统音色默认音高被调过 → 听着「怪 / 走调」
     const v = pickVoice(lang);
-    if (v) { u.voice = v; if (v.lang) u.lang = v.lang; }   // 音色和 lang 对不上时部分内核直接不出声
+    // 音色和 lang 必须同语言：对不上宁可不用这个音色（部分内核不出声，会读也是口音）
+    if (v && v.lang && v.lang.replace("_", "-").toLowerCase().startsWith(lang)) {
+      u.voice = v; u.lang = v.lang;
+    }
     let done = false, guard = 0;
     const finish = () => {
       if (done) return;
@@ -5328,34 +5360,29 @@ function refreshVoiceOptions() {
   const s = read().settings;
   fillVoiceSelect(zhSel, "zh", s.voiceZh || "");
   fillVoiceSelect(enSel, "en", s.voiceEn || "");
-  fillCloudVoiceSelect(document.getElementById("setCloudVoiceZh"), "zh", s.ttsVoiceZh || "Cherry");
-  fillCloudVoiceSelect(document.getElementById("setCloudVoiceEn"), "en", s.ttsVoiceEn || "Jennifer");
+  fillCloudVoiceSelect(document.getElementById("setCloudVoiceZh"), "zh", s.ttsVoiceZh || TTS_VOICE_ZH_STD);
+  fillCloudVoiceSelect(document.getElementById("setCloudVoiceEn"), "en", s.ttsVoiceEn || TTS_VOICE_EN_STD);
   const hint = document.getElementById("voiceHint");
   if (!hint) return;
   if (document.getElementById("setTtsMode").value === "cloud") {
     hint.textContent = visionConf().key
-      ? "云端朗读：手机、微信、电脑听到的是同一个音色（千问合成），首次约 0.5 秒，之后走本地缓存。"
+      ? "云端朗读：手机、微信、电脑听到的是同一个音色（千问合成），首次约 0.5 秒，之后走本地缓存。中文只列标准普通话、英文只列标准美音。"
       : "云端朗读需要先在「AI 设置」里填千问 API Key（和拍照批改共用同一把，不用另外申请）。";
   } else {
     hint.textContent = _voices.length
-      ? "这台设备共 " + _voices.length + " 个音色。带「★ 推荐」的是神经网络 / 云端音色，最自然；选完点「试听」确认。"
+      ? "这台设备共 " + _voices.length + " 个音色。带「★ 推荐」的是神经网络 / 云端音色，最自然；选完点「试听」确认。方言音色（粤语 / 台湾 / 各地口音）已自动排在最后。"
       : "浏览器还没给出音色列表：先点一下「试听」，再回来这里就有了（iOS 首次要先点一下页面）。";
   }
 }
-/** 云端音色下拉：ID 直接传给千问接口 */
+/** 云端音色下拉：ID 直接传给千问接口。列表本身就只含标准普通话 / 标准美音 */
 function fillCloudVoiceSelect(sel, lang, saved) {
   if (!sel) return;
-  const list = CLOUD_VOICES.slice();
-  if (lang === "en") {
-    const top = v => (v[0] === "Jennifer" || v[0] === "Ryan") ? 1 : 0;
-    list.sort((a, b) => top(b) - top(a));
-  }
+  const list = lang === "en" ? CLOUD_VOICES_EN : CLOUD_VOICES_ZH;
+  const std = lang === "en" ? TTS_VOICE_EN_STD : TTS_VOICE_ZH_STD;
   const opts = list.map(v => '<option value="' + esc(v[0]) + '">' + esc(v[1]) + "</option>");
-  if (saved && !list.some(v => v[0] === saved)) {
-    opts.unshift('<option value="' + esc(saved) + '">' + esc(saved) + "（自定义）</option>");
-  }
+  // 存过但不在标准列表里（旧版的方言 / 自定义音色）→ 不显示出来，直接落回标准音色
   sel.innerHTML = opts.join("");
-  sel.value = saved || (lang === "en" ? "Jennifer" : "Cherry");
+  sel.value = list.some(v => v[0] === saved) ? saved : std;
 }
 function syncTtsModeBoxes() {
   const cloud = document.getElementById("setTtsMode").value === "cloud";
@@ -5385,6 +5412,7 @@ function saveVoiceSetting(key, val) {
   const st = read();
   st.settings = Object.assign({}, st.settings, { [key]: val });
   save(st);
+  if (key === "ttsVoiceZh" || key === "ttsVoiceEn" || key === "ttsMode") dropTtsCache();
   if (key === "ttsMode") toast(val === "cloud" ? "已切换到云端音色，点「试听」确认" : "已切换到系统音色");
   else if (key === "ttsVoiceZh" || key === "ttsVoiceEn") toast("音色已切换，点「试听」确认一下");
   else toast(val ? "音色已切换，点「试听」确认一下" : "已改为自动选择最自然的音色");
@@ -5398,13 +5426,14 @@ document.getElementById("setTtsMode").onchange = e => {
 };
 document.getElementById("setCloudVoiceZh").onchange = e => saveVoiceSetting("ttsVoiceZh", e.target.value);
 document.getElementById("setCloudVoiceEn").onchange = e => saveVoiceSetting("ttsVoiceEn", e.target.value);
-// 高级里的三个输入框没有「保存」按钮，失焦即保存
-[["setTtsModel", "ttsModel"], ["setTtsEndpoint", "ttsEndpoint"], ["setTtsCustomVoice", "ttsCustomVoice"]].forEach(([id, key]) => {
+// 高级里的输入框没有「保存」按钮，失焦即保存
+[["setTtsModel", "ttsModel"], ["setTtsEndpoint", "ttsEndpoint"]].forEach(([id, key]) => {
   const el = document.getElementById(id);
   if (el) el.onchange = () => {
     const st = read();
     st.settings = Object.assign({}, st.settings, { [key]: el.value.trim() });
     save(st);
+    dropTtsCache();   // 换模型 / 换接口 → 旧音频不再复用
     toast("已保存");
   };
 });
@@ -5417,6 +5446,22 @@ document.getElementById("btnVoiceTestEn").onclick = () => {
   unlockSpeech();
   speakFresh("Hello, this is the English voice. Apple, banana, orange.", "en", 1);
   setTimeout(refreshVoiceOptions, 600);
+};
+/** 一键回到「标准普通话 + 标准美式英语」，并清掉旧音色的云端缓存 */
+document.getElementById("btnVoiceStandard").onclick = () => {
+  const st = read();
+  st.settings = Object.assign({}, st.settings, {
+    ttsMode: "cloud",
+    ttsVoiceZh: TTS_VOICE_ZH_STD, ttsVoiceEn: TTS_VOICE_EN_STD,
+    ttsCustomVoice: "",
+    voiceZh: "", voiceEn: ""          // 系统音色也回到「自动挑最标准 / 最自然的」
+  });
+  save(st);
+  dropTtsCache();
+  document.getElementById("setTtsMode").value = "cloud";
+  syncTtsModeBoxes();
+  refreshVoiceOptions();
+  toast("已恢复：中文 Cherry、英文 Jennifer（标准普通话 + 标准美音），点「试听」确认");
 };
 function renderSettings() {
   const s = read().settings;
@@ -5439,7 +5484,6 @@ function renderSettings() {
   document.getElementById("setTtsMode").value = s.ttsMode === "cloud" ? "cloud" : "system";
   document.getElementById("setTtsModel").value = s.ttsModel || "";
   document.getElementById("setTtsEndpoint").value = s.ttsEndpoint || "";
-  document.getElementById("setTtsCustomVoice").value = s.ttsCustomVoice || "";
   syncTtsModeBoxes();
   refreshVoiceOptions();
 }
@@ -5468,10 +5512,10 @@ document.getElementById("btnSaveSettings").onclick = () => {
     workerBase: document.getElementById("setWorker").value.trim(),
     appToken: document.getElementById("setToken").value.trim(),
     ttsModel: document.getElementById("setTtsModel").value.trim(),
-    ttsEndpoint: document.getElementById("setTtsEndpoint").value.trim(),
-    ttsCustomVoice: document.getElementById("setTtsCustomVoice").value.trim()
+    ttsEndpoint: document.getElementById("setTtsEndpoint").value.trim()
   });
   save(state);
+  dropTtsCache();
   refreshVoiceOptions();
   toast("设置已保存");
 };
@@ -5513,6 +5557,7 @@ document.getElementById("importFile").onchange = async (e) => {
         try { await mediaPut(id, dataUrlToBlob(dataUrl)); } catch (_) {}
       }
     }
+    standardizeTtsVoices();   // 老备份里可能存着方言音色 → 导入后同样恢复标准音色
     toast(photos ? "导入成功（含原图）" : "导入成功");
     renderAll();
   } catch (err) {
@@ -5532,6 +5577,7 @@ document.getElementById("btnWipe").onclick = () => {
 // =====================================================================
 // ===== 启动 =====
 // =====================================================================
+standardizeTtsVoices();   // 旧版存过的方言音色 / 自定义音色 → 恢复成标准普通话 + 标准美音
 function renderAll() {
   renderLibraries();
   renderDictateSetup();
