@@ -304,6 +304,10 @@
         <div class="big-en" id="stageEn" style="display:none">—</div>
         <div class="hint" id="stageHint">正在朗读…</div>
       </div>
+      <div class="row" style="margin-top:2px">
+        <button class="btn ghost grow" id="btnDAddMistake">这个词不会写 → 加入错题本</button>
+        <span class="pill" id="dictateAddedPill" style="display:none">本次已加 0 个</span>
+      </div>
       <div class="progress"><i id="dictateBar"></i></div>
       <div class="row" style="margin-top:14px">
         <button class="btn ghost" id="btnDPrev">上一个</button>
@@ -689,12 +693,12 @@ function esc(s) {
   return String(s == null ? "" : s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 }
 let _toastTimer = null;
-function toast(msg) {
+function toast(msg, ms) {
   const el = document.getElementById("toast");
   el.textContent = msg;
   el.classList.add("show");
   clearTimeout(_toastTimer);
-  _toastTimer = setTimeout(() => el.classList.remove("show"), 1900);
+  _toastTimer = setTimeout(() => el.classList.remove("show"), ms || 1900);   // 报错类文案要停久一点，用户才看得完
 }
 
 // =====================================================================
@@ -1404,10 +1408,17 @@ function addMistakes(sessionId, confirmedItems) {
   mistakes.forEach(m => { const k = mistakeMergeKey(m); if (!byKey.has(k)) byKey.set(k, m); });
   const brandNew = [], wrongEntries = [];
   confirmedItems.forEach(item => {
-    wrongEntries.push({ id: uid("wl"), date: mistakeDate, sourceType: "听写", subject: item.subject || "", grade: item.grade || "",
+    const sourceType = item.sourceType || "听写";
+    const hit = byKey.get(mistakeMergeKey({ text: item.expected, sourceType }));
+    // 同一个词今天已在听写中点过「不会写」（preReportedAt）：不再重复计错、不重复写总结日志，只清标记
+    if (hit && hit.preReportedAt === mistakeDate) { delete hit.preReportedAt; hit.updatedAt = Date.now(); return; }
+    wrongEntries.push({ id: uid("wl"), date: mistakeDate, sourceType, subject: item.subject || "", grade: item.grade || "",
       title: String(item.expected == null ? "" : item.expected).trim(), zh: item.zh || "", lessonName: item.lessonName || "", knowledgeTags: [] });
-    const hit = byKey.get(mistakeMergeKey({ text: item.expected, sourceType: "听写" }));
-    if (hit) { hit.wrongCount = (hit.wrongCount || 1) + 1; hit.lastWrongDate = mistakeDate; hit.updatedAt = Date.now(); return; }
+    if (hit) {
+      hit.wrongCount = (hit.wrongCount || 1) + 1; hit.lastWrongDate = mistakeDate; hit.updatedAt = Date.now();
+      if (item.preReported) hit.preReportedAt = mistakeDate;   // 让同一天的拍照批改不再重复建题
+      return;
+    }
     const m = {
       id: uid("mistake"), sessionId, source: "dictation",
       text: item.expected, wrongText: item.actual || "",
@@ -1417,6 +1428,7 @@ function addMistakes(sessionId, confirmedItems) {
       grade: item.grade || "", subject: item.subject || "", sourceType: "听写",
       lessonName: item.lessonName || "",
       wrongCount: 1,
+      preReportedAt: item.preReported ? mistakeDate : undefined,
       mistakeDate,
       reviewDates: REVIEW_OFFSETS.map(o => addDays(mistakeDate, o)),
       doneReviewDates: [], updatedAt: Date.now()
@@ -1454,6 +1466,14 @@ function addQuestionMistakes(sessionId, items, meta) {
   mistakes.forEach(m => { const k = mistakeMergeKey(m); if (!byKey.has(k)) byKey.set(k, m); });
   const brandNew = [], wrongEntries = [], droppedPhotoIds = new Set();
   items.forEach(item => {
+    // 今天听写时已点过「不会写」的同一个词：拍照又批出同样的错时**不重复建题**
+    // （单词型的合并键是答案、题目型是题干，两者键不同，不去重会变成一条「单词」+一条「题目」）
+    const preKey = normAnswerKey(item.correctAnswer);
+    if (sourceType === "听写" && preKey) {
+      const pre = mistakes.find(m => m.preReportedAt === mistakeDate && !mistakeIsQuestion(m) &&
+        (m.sourceType || "") === sourceType && normAnswerKey(m.text) === preKey);
+      if (pre) { delete pre.preReportedAt; pre.updatedAt = Date.now(); return; }
+    }
     const pair = logWordPair(item, sourceType);
     wrongEntries.push({ id: uid("wl"), date: mistakeDate, sourceType, subject: meta.subject || "", grade: meta.grade || "",
       title: pair.big, zh: pair.small,
@@ -1513,6 +1533,8 @@ function addQuestionMistakes(sessionId, items, meta) {
   return brandNew;
 }
 function mistakeIsQuestion(m) { return m.kind === "question"; }
+/** 判断两处「要写的答案」是不是同一个词：去空白、转小写（英语大小写/空格不算差别） */
+function normAnswerKey(s) { return String(s == null ? "" : s).trim().toLowerCase().replace(/\s+/g, ""); }
 /** 年级统一成「x年级」：五 / 5 / 五上 → 五年级；空或已是「x年级」则原样 */
 const CN_NUM = { "一": "一", "二": "二", "三": "三", "四": "四", "五": "五", "六": "六", "七": "七", "八": "八", "九": "九",
   "1": "一", "2": "二", "3": "三", "4": "四", "5": "五", "6": "六", "7": "七", "8": "八", "9": "九" };
@@ -2041,25 +2063,39 @@ function splitTtsText(text, max) {
   if (buf) out.push(buf);
   return out.length ? out : [text];
 }
-/** 调千问 TTS，返回音频 URL；命中缓存就不联网 */
-async function synthCloud(text, lang) {
+/** 调千问 TTS，返回音频 URL；命中缓存就不联网。
+ *  出错时把 HTTP 状态 / code / message / request_id 全带上——用户在微信里看不到 console，
+ *  「云端朗读自检」靠这些字句定位问题（欠费 / 模型不存在 / 音色不支持 / 跨域…）。 */
+async function synthCloud(text, lang, modelOverride) {
   const c = ttsConf();
   if (!c.key) throw new Error("还没填千问 Key");
   const voice = cloudVoiceId(lang);
-  const key = [c.model, voice, lang, text].join("|");
+  const model = modelOverride || c.model;
+  const key = [model, voice, lang, text].join("|");
   const hit = ttsCacheGet(key);
   if (hit) return hit;
-  const res = await fetch(c.endpoint, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", "Authorization": "Bearer " + c.key },
-    body: JSON.stringify({
-      model: c.model,
-      input: { text: String(text), voice: voice, language_type: lang === "en" ? "English" : "Chinese" }
-    })
-  });
+  let res;
+  try {
+    res = await fetch(c.endpoint, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Authorization": "Bearer " + c.key },
+      body: JSON.stringify({
+        model: model,
+        input: { text: String(text), voice: voice, language_type: lang === "en" ? "English" : "Chinese" }
+      })
+    });
+  } catch (e) {
+    throw new Error("网络请求失败（" + (e && e.message ? e.message : "跨域或被拦") + "）");
+  }
   let j = null;
   try { j = await res.json(); } catch (_) {}
-  if (!res.ok) throw new Error((j && (j.message || j.code)) || ("HTTP " + res.status));
+  if (!res.ok) {
+    const bits = ["HTTP " + res.status];
+    if (j && j.code) bits.push(j.code);
+    if (j && j.message) bits.push(j.message);
+    if (j && j.request_id) bits.push("request_id " + j.request_id);
+    throw new Error(bits.join(" · "));
+  }
   const a = j && j.output && j.output.audio;
   let url = a && a.url ? String(a.url).replace(/^http:\/\//i, "https://") : "";
   if (!url && a && a.data) url = "data:audio/wav;base64," + a.data;
@@ -3520,6 +3556,9 @@ const MODE_BY_SUBJECT = { english: ["dictate-zh", "dictate-both"], chinese: ["zh
 const dictState = { mode: "dictate-zh", repeat: 2, interval: 3, rate: 1.0, items: [], index: 0, running: false, paused: false, runId: 0, lessonLabel: "", libId: "", meta: null };
 // 由错题本发起、尚未开始的听写：先回到设置页让用户调「每词遍数/间隔」，再开始
 let _mistakeDict = null; // { items, meta, mode }
+// 听写播放器里的「这个词不会写 → 加入错题本」：按本次听写的下标记，防止同一个词重复计错
+let _quickAdded = new Set();
+let _dictSessionId = "";
 
 function renderDictateSetup() {
   const libs = listLibraries();
@@ -3705,6 +3744,10 @@ document.getElementById("btnStartDictate").onclick = () => {
   }
   document.getElementById("dictateSetup").style.display = "none";
   document.getElementById("dictatePlayer").style.display = "block";
+  // 新一轮听写：清空「不会写 → 加入错题本」的本次记录与 sessionId
+  _quickAdded = new Set();
+  _dictSessionId = "dict-" + Date.now();
+  showStage();
   startAuto(0);
 };
 
@@ -3729,7 +3772,69 @@ function showStage() {
   } else if (mode.read === "pinyin") {
     pyEl.textContent = it.zh || "（无拼音）"; pyEl.style.display = "block";
   }
+  renderQuickAdd();
 }
+/** 「不会写 → 加入错题本」按钮按当前词刷新：本次已点过的显示 ✓ 并禁用 */
+function renderQuickAdd() {
+  const btn = document.getElementById("btnDAddMistake");
+  if (!btn) return;
+  const done = _quickAdded.has(dictState.index);
+  btn.disabled = done;
+  btn.textContent = done ? "✓ 已加入错题本" : "这个词不会写 → 加入错题本";
+  const pill = document.getElementById("dictateAddedPill");
+  if (pill) {
+    pill.style.display = _quickAdded.size ? "" : "none";
+    pill.textContent = "本次已加 " + _quickAdded.size + " 个";
+  }
+}
+/** 把当前词加进错题本（单词型，走 addMistakes 同一条路：自动排复习、计周总结）。
+ *  从错题本发起的听写，条目自带原错题 id → 直接给原错题记一次「又错」，不生成重复条目。 */
+function quickAddMistake(it) {
+  if (!it || !String(it.en || "").trim()) return false;
+  const date = today();
+  if (it.id) {
+    const state = read();
+    const orig = (state.mistakes || []).find(m => m.id === it.id);
+    if (orig) {
+      orig.wrongCount = (orig.wrongCount || 1) + 1;
+      orig.lastWrongDate = date; orig.updatedAt = Date.now();
+      const entry = { id: uid("wl"), date, sourceType: orig.sourceType || "听写",
+        subject: orig.subject || "", grade: orig.grade || "",
+        title: String(it.en || mistakeAnswer(orig) || "").trim(), zh: String(it.zh || "").trim(),
+        lessonName: orig.lessonName || "", knowledgeTags: [] };
+      save(Object.assign({}, state, {
+        mistakes: state.mistakes,
+        wrongLog: [entry, ...(state.wrongLog || [])].slice(0, LOG_MAX)
+      }));
+      return true;
+    }
+  }
+  const lib = getLibrary(dictState.libId);
+  const meta = dictState.meta || {};
+  const lang = it.language || meta.lang || libSubject(lib);
+  addMistakes(_dictSessionId || ("dict-" + Date.now()), [{
+    expected: it.en, actual: "", zh: it.zh || "",
+    language: lang, contentType: lang,
+    grade: it.grade || meta.grade || (lib && lib.grade) || "",
+    subject: it.subject || meta.subject || subjectLabel(lang),
+    lessonName: it.lessonName || "",
+    preReported: true
+  }]);
+  return true;
+}
+document.getElementById("btnDAddMistake").onclick = () => {
+  const idx = dictState.index, it = dictState.items[idx];
+  if (!it || _quickAdded.has(idx)) return;
+  // 不要 stopSpeak / 不改 runId：加入错题本不影响正在进行的朗读
+  if (!quickAddMistake(it)) return;
+  _quickAdded.add(idx);
+  renderQuickAdd();
+  // 只在屏幕上本来就露着提示时带出提示词，绝不把要写的答案念在 toast 里
+  const mode = MODE[it.mode || dictState.mode] || MODE[dictState.mode];
+  const peek = (mode.read === "zh" || mode.read === "both") ? (it.zh || it.en)
+    : mode.read === "pinyin" ? (it.zh || "") : "";
+  toast("已加入错题本" + (peek ? "：" + peek : ""));
+};
 function wait(ms, runId) {
   return new Promise(resolve => {
     const start = Date.now();
