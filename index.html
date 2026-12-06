@@ -4120,11 +4120,58 @@ function renderGradeResult(res, out, mode, dataUrl) {
 // =====================================================================
 // ===== UI：错题本 =====
 // =====================================================================
-// 错题本筛选：按 年级 / 科目 / 来源 点标签。同一类内多选＝任一命中，不同类之间＝同时满足
+// 错题本筛选：按 时间 / 年级 / 科目 / 来源 / 错次 点标签。同一类内多选＝任一命中，不同类之间＝同时满足
 const MISTAKE_FILTER_CATS = [["grade", "年级"], ["subject", "科目"], ["sourceType", "来源"], ["wrongCount", "错次"]];
 const WRONG_COUNT_BUCKETS = ["错1次", "错2次", "错3次及以上"];
 let _mistakeFilter = {}; // { grade:Set, subject:Set, sourceType:Set }
 let _mistakePicked = new Set(); // 勾选要听写/出同类题的错题 id（不落盘）
+
+// ===== 时间筛选：今天 / 近3天 / 本周 / 本月 =====
+// 数据里本来就有日期：mistakeDate=首次录入那天，lastWrongDate=最近一次又错那天。
+// 默认按「最近一次错」算（今天又错一次的老词也算「今天错的」），可切换成「按首次录入」。
+// 本周 / 本月直接复用总结页的 periodRange()：周一~周日、自然月 1 号~月末。
+const MISTAKE_TIME_BUCKETS = [["all", "全部时间"], ["today", "今天"], ["d3", "近3天"], ["week", "本周"], ["month", "本月"]];
+let _mistakeTimeFilter = "all";  // all | today | d3 | week | month（单选，不落盘）
+let _mistakeTimeBase = "last";   // last=按最近一次错，first=按首次录入
+
+/** 这条错题用来比对的日期（YYYY-MM-DD）；老数据没记日期时返回 "" */
+function mistakeDateOf(m) {
+  const first = String(m.mistakeDate || "").slice(0, 10);
+  const last = String(m.lastWrongDate || "").slice(0, 10);
+  return _mistakeTimeBase === "first" ? first : (last || first);
+}
+/** 时间档对应的日期区间 { start, end }；「全部时间」返回 null */
+function mistakeTimeRange(key) {
+  const t = today();
+  if (key === "today") return { start: t, end: t };
+  if (key === "d3") return { start: addDays(t, -2), end: t };   // 含今天，共 3 个自然日
+  if (key === "week") return periodRange("week", t);
+  if (key === "month") return periodRange("month", t);
+  return null;
+}
+function mistakeMatchesTime(m, key) {
+  if (!key || key === "all") return true;
+  const r = mistakeTimeRange(key);
+  if (!r) return true;
+  const d = mistakeDateOf(m);
+  return !!d && d >= r.start && d <= r.end;   // 没日期的老错题：只在「全部时间」里出现
+}
+/** 顶部「时间」那一行：5 个单选档 + 每个档的条数 + 口径说明/切换 */
+function renderMistakeTimeRow(list) {
+  const chips = MISTAKE_TIME_BUCKETS.map(([k, label]) => {
+    const n = k === "all" ? list.length : list.filter(m => mistakeMatchesTime(m, k)).length;
+    return "<button class='chip" + (_mistakeTimeFilter === k ? " on" : "") + "' data-time='" + k +
+      "'>" + label + " <span style='font-size:11px;opacity:.7'>" + n + "</span></button>";
+  }).join("");
+  const r = mistakeTimeRange(_mistakeTimeFilter);
+  const baseBtn = "<button id='btnTimeBase' style='border:0;background:none;padding:0;color:var(--blue);font:inherit;font-size:12px;text-decoration:underline;cursor:pointer'>切换为" +
+    (_mistakeTimeBase === "last" ? "首次录入" : "最近一次错") + "</button>";
+  const hint = "按" + (_mistakeTimeBase === "last" ? "最近一次错的日期" : "首次录入日期") + "计算" +
+    (r ? " · 范围 " + esc(r.start) + " ~ " + esc(r.end) : "") +
+    " · " + baseBtn + " · 没记日期的老错题只在「全部时间」里出现";
+  return "<div class='chips'><span class='cat'>时间</span>" + chips + "</div>" +
+    "<div class='muted' style='font-size:12px;margin:2px 0 6px'>" + hint + "</div>";
+}
 
 function mistakeFilterValue(m, cat) {
   if (cat === "sourceType") return m.sourceType || (mistakeIsQuestion(m) ? "试卷" : "听写");
@@ -4140,6 +4187,7 @@ function mistakeMatchesFilter(m) {
 }
 function renderMistakeFilter(list) {
   const box = document.getElementById("mistakeFilter");
+  if (!list.length) { box.innerHTML = ""; return; }   // 没有错题时不必摆一排全是 0 的筛选项
   const rows = MISTAKE_FILTER_CATS.map(([cat, label]) => {
     const vals = cat === "wrongCount"
       ? (list.length ? WRONG_COUNT_BUCKETS : [])
@@ -4150,8 +4198,18 @@ function renderMistakeFilter(list) {
       "' data-cat='" + cat + "' data-val='" + esc(v) + "'>" + esc(v) + "</button>").join("");
     return "<div class='chips'><span class='cat'>" + label + "</span>" + chips + "</div>";
   }).join("");
-  const anySel = MISTAKE_FILTER_CATS.some(([c]) => _mistakeFilter[c] && _mistakeFilter[c].size);
-  box.innerHTML = rows + (anySel ? "<div class='chips'><button class='chip' id='btnClearFilter'>清除筛选</button></div>" : "");
+  const anySel = _mistakeTimeFilter !== "all" || MISTAKE_FILTER_CATS.some(([c]) => _mistakeFilter[c] && _mistakeFilter[c].size);
+  box.innerHTML = renderMistakeTimeRow(list) + rows +
+    (anySel ? "<div class='chips'><button class='chip' id='btnClearFilter'>清除筛选</button></div>" : "");
+  box.querySelectorAll("button[data-time]").forEach(b => b.onclick = () => {
+    _mistakeTimeFilter = (_mistakeTimeFilter === b.dataset.time) ? "all" : b.dataset.time;
+    renderMistakes();
+  });
+  const tbase = box.querySelector("#btnTimeBase");
+  if (tbase) tbase.onclick = () => {
+    _mistakeTimeBase = _mistakeTimeBase === "last" ? "first" : "last";
+    renderMistakes();
+  };
   box.querySelectorAll("button[data-cat]").forEach(b => b.onclick = () => {
     const cat = b.dataset.cat, v = b.dataset.val;
     const set = _mistakeFilter[cat] || (_mistakeFilter[cat] = new Set());
@@ -4159,13 +4217,13 @@ function renderMistakeFilter(list) {
     renderMistakes();
   });
   const clr = box.querySelector("#btnClearFilter");
-  if (clr) clr.onclick = () => { _mistakeFilter = {}; renderMistakes(); };
+  if (clr) clr.onclick = () => { _mistakeFilter = {}; _mistakeTimeFilter = "all"; renderMistakes(); };
 }
 
 function renderMistakes() {
   const all = listMistakes();
   renderMistakeFilter(all);
-  const list = all.filter(mistakeMatchesFilter);
+  const list = all.filter(m => mistakeMatchesFilter(m) && mistakeMatchesTime(m, _mistakeTimeFilter));
   document.getElementById("mistakeCount").textContent =
     (list.length === all.length ? all.length : list.length + " / " + all.length) + " 条";
   const box = document.getElementById("mistakeList");
@@ -4183,7 +4241,9 @@ function renderMistakes() {
       (sub ? "<div class='zh muted'>" + esc(sub) + "</div>" : "") +
       (isQ && m.analysis && mistakeSourceOf(m) !== "背诵" ? "<div class='zh muted'>" + esc(m.analysis) + "</div>" : "") +
       (m.photoId ? "<div class='mk-imgbox' data-photo='" + esc(m.photoId) + "' data-region='" + esc(JSON.stringify(m.region || null)) + "'></div>" : "") +
-      "<div class='zh muted'>" + esc(m.mistakeDate) + "</div></div>" +
+      "<div class='zh muted'>" + esc(m.mistakeDate || "日期未知") +
+        (m.lastWrongDate && m.lastWrongDate !== m.mistakeDate ? " · 最近错 " + esc(m.lastWrongDate) : "") +
+        "</div></div>" +
       (mistakeSourceOf(m) === "背诵" ? "" : "<button class='btn ghost mini' data-similar='" + esc(mistakeToText(m)) + "'>同类题</button>") +
       "<button class='btn ghost mini' data-del='" + m.id + "'>删</button></div>";
   }).join("");
