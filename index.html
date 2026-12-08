@@ -2317,14 +2317,15 @@ const GRADE_SYSTEM_PROMPT = `你是一位经验丰富的教师，正在批改学
 9. 含图形 / 表格 / 图示 / 需要画图的题，把 has_figure 设为 true；纯文字题设为 false
 
 【阅读题（语文现代文、文言文，英语阅读理解）必须处理共享材料】
-- 若多道题共用同一篇文章或同一段材料，先把材料放进顶层 passages 数组：{"id":"p1","title":"短文标题或题型","text":"材料全文，尽量完整逐字抄录","region":[x1,y1,x2,y2]}
+- 若多道题共用同一篇文章或同一段材料，先把材料放进顶层 passages 数组：{"id":"p1","title":"短文标题或题型","text":"材料原文","region":[x1,y1,x2,y2]}
+- text 只抄与后面题目直接相关的段落，最多 400 字；更长就节选并在开头写「（节选）」。不要整篇逐字誊抄——输出越长越容易超时，逐题字段优先
 - passage 的 region 框住这篇材料在图中的位置（含插图、表格），用于从原图裁出文章图片
 - 属于该材料的每一道题，把 passage_id 填成对应的 id（如 "p1"）；不属于任何共享材料的题填空字符串 ""
 - question 里只写这道题自己的题干和选项，不要把整篇文章重复抄进每道题
 - 一篇文章配多道题时，passages 里只放一条，不要重复
 
 非常重要：只输出原始 JSON 对象，不要 markdown 代码块、不要 json 标记、不要任何额外文字。直接以 { 开头：
-{"grade":"五年级","subject":"语文","passages":[{"id":"p1","title":"阅读短文","text":"材料全文","region":[0.05,0.05,0.95,0.35]}],"items":[{"question_id":1,"question":"题目内容","childAnswer":"学生写的答案","correctAnswer":"正确答案","is_correct":true,"score":100,"analysis":"简要解析","knowledge_tags":["知识点1"],"region":[0.05,0.38,0.95,0.48],"passage_id":"p1","has_figure":false}]}
+{"grade":"五年级","subject":"语文","passages":[{"id":"p1","title":"阅读短文","text":"（节选）与题目相关的材料段落","region":[0.05,0.05,0.95,0.35]}],"items":[{"question_id":1,"question":"题目内容","childAnswer":"学生写的答案","correctAnswer":"正确答案","is_correct":true,"score":100,"analysis":"简要解析","knowledge_tags":["知识点1"],"region":[0.05,0.38,0.95,0.48],"passage_id":"p1","has_figure":false}]}
 
 注意：
 - 每道题分数 0-100，完全正确给 100，部分正确根据程度给分
@@ -2375,7 +2376,8 @@ const EXTRACT_SYSTEM_PROMPT = `你是一位题目整理助手，正在把一张�
 7. 含图形 / 表格 / 图示 / 需要画图的题，把 has_figure 设为 true；纯文字题设为 false
 
 【阅读题共享材料】
-- 多道题共用同一篇文章时，把材料放进顶层 passages：[{"id":"p1","title":"短文标题","text":"材料全文，尽量完整逐字抄录","region":[x1,y1,x2,y2]}]
+- 多道题共用同一篇文章时，把材料放进顶层 passages：[{"id":"p1","title":"短文标题","text":"材料原文","region":[x1,y1,x2,y2]}]
+- text 只抄与题目相关的段落，最多 400 字，更长就节选并写「（节选）」；不要整篇逐字誊抄，输出越短越不容易超时
 - 属于该材料的题填 passage_id（如 "p1"），其余填空字符串 ""；question 只写本题题干和选项，不要重复抄文章
 - 一篇文章配多道题时 passages 里只放一条
 
@@ -2573,6 +2575,22 @@ function repairJson(s) {
   return t;
 }
 
+/** 浏览器把「请求没发出去 / 半路断了」统一报成一句英文：
+ *  Safari / 微信 WKWebView 是 "Load failed"，Chrome 是 "Failed to fetch"。
+ *  这类错误**没有 HTTP 状态码**，服务端根本没机会回答，所以不能当成 AI 报错。
+ *  这里补上接口地址与当前使用方式，避免一句看不懂的英文把 401/超时/模式选错全盖住。 */
+function friendlyNetworkError(err, url) {
+  const raw = String((err && err.message) || err || "未知网络错误");
+  const mode = aiMode();
+  const modeText = mode === "worker" ? "Worker 代理（" + (apiBase() || "地址未填") + "）"
+    : mode === "mock" ? "Mock 测试" : "直连（自己填 Key）";
+  return "连不上 AI 接口（浏览器报 " + raw + "）。接口：" + (url || "—") +
+    "；当前使用方式：" + modeText +
+    "。请依次检查：① 手机网络是否正常 ②「设置 → AI 设置 → 使用方式」应为「直连（自己填 Key）」" +
+    " ③ 识别期间别切走页面、别锁屏 ④ 微信里可点「⋯ → 在浏览器打开」再试。" +
+    "已经自动重试过一次，仍失败才显示这条。";
+}
+
 async function callProvider(conf, messages, maxTokens, temperature) {
   if (!conf.key) throw new Error("未填写「" + conf.providerLabel + "」的 API Key（去「设置·备份」里填）");
   if (!conf.endpoint) throw new Error("未填写接口地址（去「设置·备份」的「高级」里填）");
@@ -2584,17 +2602,41 @@ async function callProvider(conf, messages, maxTokens, temperature) {
   //    拍照批改正好是「整页大图 + 长提示词 + 大段 JSON 输出」，最容易踩。显式关掉思考即可。
   //    DeepSeek 和 qwen3-tts-flash / qwen3-asr-flash 都不走这里，不受影响。
   if (/^qwen(3\.8|3\.7|4)/i.test(conf.model)) body.enable_thinking = false;
-  const res = await fetch(conf.endpoint, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Authorization: "Bearer " + conf.key },
-    body: JSON.stringify(body)
-  });
-  if (!res.ok) {
-    const t = await res.text();
-    throw new Error("AI HTTP " + res.status + "：" + t.slice(0, 200));
+  const payload = JSON.stringify(body);
+  // 网络层偶发中断（Safari 的 "Load failed"）自动重试一次；HTTP 4xx/5xx 是服务端明确答复，不重试。
+  // 120 秒超时用 AbortController 主动收口，避免整页试卷卡住时用户只能干等。
+  for (let attempt = 0; attempt < 2; attempt++) {
+    if (attempt) await new Promise(r => setTimeout(r, 1200));
+    const ctrl = (typeof AbortController !== "undefined") ? new AbortController() : null;
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), 120000) : null;
+    let j;
+    try {
+      const res = await fetch(conf.endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: "Bearer " + conf.key },
+        body: payload,
+        ...(ctrl ? { signal: ctrl.signal } : {})
+      });
+      if (!res.ok) {
+        const t = await res.text();
+        const e = new Error("AI HTTP " + res.status + "：" + String(t).slice(0, 200));
+        e.isHttpError = true;
+        throw e;
+      }
+      j = await res.json();
+    } catch (err) {
+      if (timer) clearTimeout(timer);
+      if (err && err.isHttpError) throw err;
+      if (ctrl && ctrl.signal.aborted) {
+        throw new Error("AI 响应超时（等了 120 秒没返回）。整页试卷题量太大或网络太慢：建议一次只拍半页，或改用「只收集错题」框住几道题再试。");
+      }
+      if (attempt) throw new Error(friendlyNetworkError(err, conf.endpoint));
+      continue;
+    }
+    if (timer) clearTimeout(timer);
+    return j && j.choices && j.choices[0] && j.choices[0].message ? j.choices[0].message.content : "";
   }
-  const j = await res.json();
-  return j && j.choices && j.choices[0] && j.choices[0].message ? j.choices[0].message.content : "";
+  throw new Error(friendlyNetworkError(null, conf.endpoint));
 }
 
 /** 调 AI 并解析 JSON；返回不是合法 JSON 时，降温暖再重试一次 */
@@ -2788,7 +2830,7 @@ async function apiPost(path, data) {
     method: "POST",
     headers: { "Content-Type": "application/json", "x-app-token": appToken() },
     body: JSON.stringify(data)
-  });
+  }).catch(err => { throw new Error(friendlyNetworkError(err, base + path)); });
   const json = await res.json();
   if (json && json.error) throw new Error(json.error + (json.detail ? "：" + json.detail : ""));
   return json;
@@ -4110,15 +4152,24 @@ function expandGradeRegion(r, pad) {
   return [Math.max(0, n[0] - p), Math.max(0, n[1] - p), Math.min(1, n[2] + p), Math.min(1, n[3] + p)];
 }
 async function runGrade(mode, imageDataUrl, cropRect, out, fullDataUrl) {
-  out.innerHTML = "<div class='muted'>AI 识别中…（整页试卷约需十几秒，请别切走）</div>";
+  const kb = Math.round(imageDataUrl.length * 0.75 / 1024);   // base64 长度 ×0.75 ≈ 实际字节
+  const t0 = Date.now();
+  out.innerHTML = "<div class='muted' data-grade-progress>正在上传图片（约 " + kb + " KB）…</div>";
+  const tick = setInterval(() => {
+    const el = out.querySelector("[data-grade-progress]");
+    if (el) el.textContent = "AI 识别中… 已用时 " + Math.round((Date.now() - t0) / 1000) +
+      " 秒（整页试卷约十几秒到一分钟，请别切走页面；网络断了会自动重试一次）";
+  }, 1000);
   try {
     let res = await apiPost("/grade", { image: stripPrefix(imageDataUrl), mode });
     if (res && res.error) throw new Error(res.error);
     res = mapGradeResultToFull(res, cropRect);
     renderGradeResult(res, out, mode, fullDataUrl, cropRect);
   } catch (err) {
-    out.innerHTML = "<div class='muted' style='color:var(--bad)'>" +
+    out.innerHTML = "<div class='muted' style='color:var(--bad);line-height:1.65'>" +
       (mode === "collect" ? "收集失败：" : "批改失败：") + esc(err.message) + "</div>";
+  } finally {
+    clearInterval(tick);
   }
 }
 
