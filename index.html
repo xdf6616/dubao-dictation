@@ -141,6 +141,21 @@
     display: block; width: 100%; max-height: 130px; object-fit: contain;
     border: 1px solid var(--line); border-radius: 8px; background: #fff;
   }
+  /* 数学公式：AI 偶尔会吐 LaTeX 源码，把 \frac{}{} 之类渲染成上下堆叠，别当文字印出来 */
+  .frac {
+    display: inline-flex; flex-direction: column; vertical-align: -0.45em;
+    text-align: center; font-size: .86em; line-height: 1.1; margin: 0 2px;
+  }
+  .frac > i { font-style: normal; padding: 0 3px; }
+  .frac > i:first-child { border-bottom: 1px solid currentColor; }
+  .sqrt-in { border-top: 1px solid currentColor; padding: 0 2px; }
+  /* 框位校准：一次调整所有题的裁图，不用逐题点「改用整页」 */
+  .gr-calib {
+    margin-top: 10px; padding: 10px 12px;
+    border: 1px solid var(--line); border-radius: 10px;
+  }
+  .gr-calib label { display: block; font-size: 12px; color: var(--muted); margin: 8px 0 2px; }
+  .gr-calib input[type=range] { width: 100%; margin: 0; accent-color: var(--blue); }
   /* 错题录入：每题一个加入按钮；阅读原文可折叠 */
   .gr-item { align-items: flex-start; }
   .gr-actions { display: flex; flex-direction: column; gap: 6px; align-items: flex-end; flex: 0 0 auto; margin-left: 8px; }
@@ -715,6 +730,43 @@ function addDays(dateText, days) {
 }
 function esc(s) {
   return String(s == null ? "" : s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+/** 把 AI 偶尔输出的 LaTeX 数学片段渲染成可读 HTML，且不引任何外部库（离线可用）。
+ *  只覆盖中小学常见写法：分数、根号、上下标、运算符；纯文字走这里等价于 esc()。
+ *  注意：本函数只用于「显示」，发给 AI 的文本（如 mistakeToText）仍要保留原始 LaTeX，别用它。 */
+const MATH_SYMBOLS = {
+  times: "×", div: "÷", pm: "±", mp: "∓", cdot: "·", ast: "∗",
+  le: "≤", ge: "≥", ne: "≠", neq: "≠", approx: "≈", equiv: "≡",
+  pi: "π", angle: "∠", triangle: "△", circ: "°", degree: "°",
+  ldots: "…", cdots: "…", infty: "∞", rightarrow: "→", leftarrow: "←",
+  to: "→", therefore: "∴", because: "∵", percent: "%", parallel: "∥", perp: "⊥"
+};
+function mathToHtml(s) {
+  let t = esc(s);
+  if (!/\\[a-zA-Z]|\$|\^|_/.test(t)) return t;   // 没公式就别折腾，纯文本原样返回
+  // 分数：从最内层往外，多轮处理嵌套；\dfrac / \tfrac / \cfrac 同义
+  for (let i = 0; i < 4; i++) {
+    t = t.replace(/\\(?:d|t|c)?frac\s*\{([^{}]*)\}\s*\{([^{}]*)\}/g,
+      (m, a, b) => "<span class='frac'><i>" + a + "</i><i>" + b + "</i></span>");
+  }
+  // AI 有时把右花括号打成圆括号、甚至整个漏掉（如 \frac{1(4)），尽量救回来
+  t = t.replace(/\\(?:d|t)?frac\s*\{([^{}]*?)\s*\(([^()]*)\)/g,
+    (m, a, b) => "<span class='frac'><i>" + a + "</i><i>" + b + "</i></span>");
+  t = t.replace(/\\sqrt\s*\{([^{}]*)\}/g, (m, a) => "√<span class='sqrt-in'>" + a + "</span>");
+  t = t.replace(/\^\{([^{}]*)\}/g, "<sup>$1</sup>");
+  t = t.replace(/\^\s*([0-9A-Za-z])/g, "<sup>$1</sup>");
+  t = t.replace(/_\{([^{}]*)\}/g, "<sub>$1</sub>");
+  // \text{...} / \mathrm{...} / \boxed{...}：只保留内容
+  t = t.replace(/\\(?:text|mathrm|mathbf|boxed|boldsymbol)\s*\{([^{}]*)\}/g, "$1");
+  t = t.replace(/\\([a-zA-Z]+)/g, (m, name) => MATH_SYMBOLS[name] !== undefined ? MATH_SYMBOLS[name] : m);
+  // 实在救不回来的残缺命令，至少把反斜杠源码去掉，别把 \frac{ 印给家长看
+  t = t.replace(/\\(?:d|t|c)?frac\s*\{/g, "");
+  t = t.replace(/\\sqrt\s*\{/g, "√");
+  // 排版类命令与定界符，一律去掉
+  t = t.replace(/\\(?:left|right|displaystyle|big|Big|bigg|Bigg)\b/g, "");
+  t = t.replace(/\\[,;:! ]|\\\{|\\\}|\\\\|&amp;/g, m => m === "\\{" ? "{" : m === "\\}" ? "}" : "");
+  t = t.replace(/\\\(|\\\)|\\\[|\\\]|\$/g, "");
+  return t;
 }
 let _toastTimer = null;
 function toast(msg, ms) {
@@ -2315,6 +2367,12 @@ const GRADE_SYSTEM_PROMPT = `你是一位经验丰富的教师，正在批改学
 7. 先看卷面报头 / 标题 / 题型，判断这是哪个**年级**（如「五年级」）、哪个**科目**（语文 / 数学 / 英语 等），填进顶层 grade 和 subject；看不出就留空字符串
 8. 每道题给出 region：这道题在整张图片中的位置，用 [x1,y1,x2,y2] 表示，四个数都是 0~1 的相对坐标（左上角为原点，x 向右、y 向下）。必须框住**题干 + 图形/表格/竖式 + 孩子的作答**；数学的几何图、统计图、线段图、作图题的手绘图尤其不能漏，图形与题目分开时取能同时覆盖两者的最大框。没有把握也给出最佳估计
 9. 含图形 / 表格 / 图示 / 需要画图的题，把 has_figure 设为 true；纯文字题设为 false
+10. 数学公式**一律用纯文本，不要输出 LaTeX 源码**（不要 $...$、\\frac{}{}、\\sqrt{}、^{}、\\times 等）。分数写 3/4 或 2又1/4，平方写 x²，根号写 √9，乘除写 × ÷。question / childAnswer / correctAnswer / analysis 四个字段都遵守——家长和孩子要能直接读懂
+
+【题目框位 region 的坐标基准】
+- region 是相对**整张图片宽度和高度**的 0~1 比例，不是像素，也不是相对某一行文字
+- x1 必须包含题号、尽量靠左；x2 要覆盖到该题最后一行末尾和孩子的作答；宁可框宽一点、上下多留一点，也不要只框住中间几个字
+- 一行里有多小题时，每小题单独给一个 region
 
 【阅读题（语文现代文、文言文，英语阅读理解）必须处理共享材料】
 - 若多道题共用同一篇文章或同一段材料，先把材料放进顶层 passages 数组：{"id":"p1","title":"短文标题或题型","text":"材料原文","region":[x1,y1,x2,y2]}
@@ -2374,6 +2432,11 @@ const EXTRACT_SYSTEM_PROMPT = `你是一位题目整理助手，正在把一张�
 5. 知识点标签（knowledge_tags）：1-3 个
 6. 题目位置（region）：这道题在整张图片中的位置，用 [x1,y1,x2,y2] 表示，四个数都是 0~1 的相对坐标（左上角为原点，x 向右、y 向下）。必须框住**题干 + 图形/表格/竖式 + 孩子写的答案**；数学的几何图、统计图、线段图、作图题的手绘图尤其不能漏，图形与题目分开时取能同时覆盖两者的最大框。没有把握也给出最佳估计
 7. 含图形 / 表格 / 图示 / 需要画图的题，把 has_figure 设为 true；纯文字题设为 false
+8. 数学公式**一律用纯文本，不要输出 LaTeX 源码**（不要 $...$、\\frac{}{}、\\sqrt{}、^{} 等）。分数写 3/4 或 2又1/4，平方写 x²，根号写 √9，乘除写 × ÷。question / childAnswer / correctAnswer / analysis 都遵守
+
+【题目框位 region 的坐标基准】
+- region 是相对**整张图片宽度和高度**的 0~1 比例，不是像素，也不是相对某一行文字
+- x1 必须包含题号、尽量靠左；x2 要覆盖到该题末尾和孩子的作答；宁可框宽一点、上下多留一点，也不要只框住中间几个字
 
 【阅读题共享材料】
 - 多道题共用同一篇文章时，把材料放进顶层 passages：[{"id":"p1","title":"短文标题","text":"材料原文","region":[x1,y1,x2,y2]}]
@@ -4151,6 +4214,63 @@ function expandGradeRegion(r, pad) {
   const p = pad || 0;
   return [Math.max(0, n[0] - p), Math.max(0, n[1] - p), Math.min(1, n[2] + p), Math.min(1, n[3] + p)];
 }
+
+/** 框位校准：AI 给的 bbox 常整体偏右、或只框住中间几个字。
+ *  一次调整对该页所有题生效；_rawRegion 存 AI 原值，滑块只从原值重算，不会累积偏移。 */
+let _gradeCalib = { dx: 0, pad: 0.02 };
+function calibGradeRegion(r, hasFigure) {
+  const n = normRegion(r);
+  if (!n) return null;
+  const p = _gradeCalib.pad + (hasFigure ? 0.015 : 0);
+  const ex1 = Math.max(0, n[0] - p), ex2 = Math.min(1, n[2] + p);
+  const w = ex2 - ex1;
+  const x1 = Math.max(0, Math.min(1 - w, ex1 + _gradeCalib.dx));
+  return [x1, Math.max(0, n[1] - p), Math.min(1, x1 + w), Math.min(1, n[3] + p)];
+}
+function applyGradeCalib() {
+  const ctx = _gradeCtx;
+  if (!ctx || !ctx.out) return;
+  _gradeItems.forEach((it, i) => {
+    it.region = calibGradeRegion(it._rawRegion, it.hasFigure);
+    it.contextRegion = calibGradeRegion(it._rawContextRegion, false);
+    const el = ctx.out.querySelector(".gi-imgbox[data-idx='" + i + "']");
+    if (!el) return;
+    el.innerHTML = "";
+    if (it.region) el.dataset.region = JSON.stringify(it.region);
+    else delete el.dataset.region;
+  });
+  hydrateGradeImages(ctx.out, ctx.fullDataUrl);
+}
+/** 把所有框叠加画到整页原图上，一眼看清偏在哪、缺多少 */
+async function showGradeBoxes() {
+  const ctx = _gradeCtx;
+  if (!ctx || !ctx.fullDataUrl) return;
+  try {
+    const img = await new Promise((res, rej) => {
+      const im = new Image();
+      im.onload = () => res(im);
+      im.onerror = () => rej(new Error("图片解码失败"));
+      im.src = ctx.fullDataUrl;
+    });
+    const W = img.naturalWidth || img.width, H = img.naturalHeight || img.height;
+    const c = document.createElement("canvas");
+    c.width = W; c.height = H;
+    const g = c.getContext("2d");
+    g.drawImage(img, 0, 0);
+    const lw = Math.max(3, Math.round(W / 350));
+    const fs = Math.max(18, Math.round(W / 26));
+    _gradeItems.forEach((it, i) => {
+      const r = normRegion(it.region);
+      if (!r) return;
+      const x = r[0] * W, y = r[1] * H, w = (r[2] - r[0]) * W, h = (r[3] - r[1]) * H;
+      g.strokeStyle = "#e5484d"; g.lineWidth = lw;
+      g.strokeRect(x, y, w, h);
+      g.fillStyle = "#e5484d"; g.font = "bold " + fs + "px sans-serif";
+      g.fillText(String(i + 1), x + lw, Math.max(fs, y - lw));
+    });
+    openImageViewer(c.toDataURL("image/jpeg", 0.9));
+  } catch (_) { toast("框位预览失败"); }
+}
 async function runGrade(mode, imageDataUrl, cropRect, out, fullDataUrl) {
   const kb = Math.round(imageDataUrl.length * 0.75 / 1024);   // base64 长度 ×0.75 ≈ 实际字节
   const t0 = Date.now();
@@ -4234,10 +4354,13 @@ function renderGradeResult(res, out, mode, fullDataUrl, cropRect) {
     out.innerHTML = "<div class='muted'>没有识别到题目。可以把框拖大一点，或改用整页识别再试。</div>";
     return;
   }
-  // 作图 / 几何题多留一圈边，图形不容易被裁掉；文章区域同理
+  // 记住 AI 原始框位：校准滑块只从原值重算，反复拖动不会累积偏移。
+  // 默认给**所有题**一圈留白（以前只给含图题），AI 常把框收得太窄、只框住中间几个字。
   items.forEach(it => {
-    if (it.hasFigure) it.region = expandGradeRegion(it.region, 0.02);
-    if (it.contextRegion) it.contextRegion = expandGradeRegion(it.contextRegion, 0.012);
+    it._rawRegion = normRegion(it.region);
+    it._rawContextRegion = normRegion(it.contextRegion);
+    it.region = calibGradeRegion(it._rawRegion, it.hasFigure);
+    it.contextRegion = calibGradeRegion(it._rawContextRegion, false);
   });
   _gradeItems = items;
   _gradeAdded = new Set();
@@ -4259,22 +4382,36 @@ function renderGradeResult(res, out, mode, fullDataUrl, cropRect) {
     : "<div class='row between'><span class='pill'>" + n + " 题</span>" +
       "<span class='pill " + ((res.correctCount || 0) === n ? "ok" : "bad") + "'>对 " + (res.correctCount || 0) + " / 共 " + n + "</span></div>" +
       "<p class='muted' style='margin:8px 0 0'>做错的题在下面，逐条点右边「加入错题本」；对的题也可以加。</p>" + imgHint;
-  out.innerHTML = head +
+  const dxPct = Math.round(_gradeCalib.dx * 100), padPct = Math.round(_gradeCalib.pad * 100);
+  const calibBar = (withRegion && fullDataUrl)
+    ? "<div class='gr-calib'>" +
+        "<div class='row between'><span class='muted'>框位校准 · 对这一页所有题一起生效</span>" +
+        "<span class='pill' id='grCalibTag'>左右 " + (dxPct > 0 ? "+" : "") + dxPct + "%</span></div>" +
+        "<label>整体左右移动 <span id='grDxVal'>" + dxPct + "%</span>（框整体偏右就往左拉）</label>" +
+        "<input type='range' id='grDx' min='-20' max='20' step='1' value='" + dxPct + "'>" +
+        "<label>框再放大 <span id='grPadVal'>" + padPct + "%</span>（题目被截断就调大）</label>" +
+        "<input type='range' id='grPad' min='0' max='12' step='1' value='" + padPct + "'>" +
+        "<div class='row' style='gap:6px;margin-top:8px'>" +
+          "<button class='btn ghost mini' id='grCalibReset'>复位</button>" +
+          "<button class='btn ghost mini' id='grCalibShow'>在整页上看框位</button>" +
+        "</div></div>"
+    : "";
+  out.innerHTML = head + calibBar +
     (fullDataUrl ? "<button class='btn ghost mini' id='btnGradeFull' style='margin-top:8px'>看整页原图</button>" : "") +
     items.map((it, i) => {
       const sub = isCollect
-        ? [(it.childAnswer ? "孩子写：" + esc(it.childAnswer) : ""), (it.correctAnswer ? "答案：" + esc(it.correctAnswer) : "")].filter(Boolean).join("　")
-        : "孩子答：" + esc(it.childAnswer || "—") + (it.is_correct ? "" : " · 正确：" + esc(it.correctAnswer || ""));
+        ? [(it.childAnswer ? "孩子写：" + mathToHtml(it.childAnswer) : ""), (it.correctAnswer ? "答案：" + mathToHtml(it.correctAnswer) : "")].filter(Boolean).join("　")
+        : "孩子答：" + mathToHtml(it.childAnswer || "—") + (it.is_correct ? "" : " · 正确：" + mathToHtml(it.correctAnswer || ""));
       const pill = isCollect ? "<span class='pill'>题目</span>"
         : "<span class='pill " + (it.is_correct ? "ok" : "bad") + "'>" + (it.is_correct ? "对" : "错") + "</span>";
       return "<div class='item gr-item'><div class='grow'>" +
-        "<div class='en'>" + (i + 1) + ". " + esc(it.question || it.correctAnswer || "（纯图形题，见下方原图）") + "</div>" +
+        "<div class='en'>" + (i + 1) + ". " + mathToHtml(it.question || it.correctAnswer || "（纯图形题，见下方原图）") + "</div>" +
         (sub ? "<div class='zh muted'>" + sub + "</div>" : "") +
-        (it.analysis ? "<div class='zh muted'>" + esc(it.analysis) + "</div>" : "") +
-        ((it.knowledge_tags && it.knowledge_tags.length) ? it.knowledge_tags.map(t => "<span class='tag'>" + esc(t) + "</span>").join("") : "") +
+        (it.analysis ? "<div class='zh muted'>" + mathToHtml(it.analysis) + "</div>" : "") +
+        ((it.knowledge_tags && it.knowledge_tags.length) ? it.knowledge_tags.map(t => "<span class='tag'>" + mathToHtml(t) + "</span>").join("") : "") +
         (it.hasFigure ? "<span class='pill'>含图形</span>" : "") +
-        (it.contextText ? "<details class='gi-passage'><summary>阅读原文：" + esc(it.contextTitle || "共享文章") + "（点开）</summary><div>" + esc(it.contextText) + "</div></details>" : "") +
-        (it.region ? "<div class='gi-imgbox' data-region='" + esc(JSON.stringify(it.region)) + "'></div>" +
+        (it.contextText ? "<details class='gi-passage'><summary>阅读原文：" + esc(it.contextTitle || "共享文章") + "（点开）</summary><div>" + mathToHtml(it.contextText) + "</div></details>" : "") +
+        (it.region ? "<div class='gi-imgbox' data-idx='" + i + "' data-region='" + esc(JSON.stringify(it.region)) + "'></div>" +
           "<button class='btn ghost mini' data-usefull='" + i + "' style='margin-top:4px'>框错了？改用整页</button>" : "") +
         "</div><div class='gr-actions'>" + pill +
         "<button class='btn blue mini' data-addone='" + i + "'>加入错题本</button>" +
@@ -4282,12 +4419,38 @@ function renderGradeResult(res, out, mode, fullDataUrl, cropRect) {
     }).join("") +
     "<button class='btn primary big' id='btnAddAllGrade' style='margin-top:12px'>全部加入错题本</button>";
 
+  // 框位校准：拖动滑块只重算框位并重裁小图，不重新调 AI（省一次调用）
+  const dxEl = out.querySelector("#grDx"), padEl = out.querySelector("#grPad");
+  if (dxEl && padEl) {
+    let calibTimer = null;
+    const onCalib = () => {
+      _gradeCalib.dx = (+dxEl.value) / 100;
+      _gradeCalib.pad = (+padEl.value) / 100;
+      const tag = out.querySelector("#grCalibTag");
+      if (tag) tag.textContent = "左右 " + (dxEl.value > 0 ? "+" : "") + dxEl.value + "%";
+      const dv = out.querySelector("#grDxVal"); if (dv) dv.textContent = dxEl.value + "%";
+      const pv = out.querySelector("#grPadVal"); if (pv) pv.textContent = padEl.value + "%";
+      clearTimeout(calibTimer);
+      calibTimer = setTimeout(applyGradeCalib, 160);
+    };
+    dxEl.oninput = onCalib;
+    padEl.oninput = onCalib;
+    const rst = out.querySelector("#grCalibReset");
+    if (rst) rst.onclick = () => {
+      _gradeCalib = { dx: 0, pad: 0.02 };
+      dxEl.value = 0; padEl.value = 2;
+      onCalib();
+    };
+    const showBtn = out.querySelector("#grCalibShow");
+    if (showBtn) showBtn.onclick = showGradeBoxes;
+  }
   const fullBtn = out.querySelector("#btnGradeFull");
   if (fullBtn && fullDataUrl) fullBtn.onclick = () => openImageViewer(fullDataUrl);
   // AI 框错了？点一下改成「整页原图」，加入错题本后仍可点开看完整页面
   out.querySelectorAll("button[data-usefull]").forEach(b => b.onclick = () => {
     const idx = +b.dataset.usefull;
-    if (_gradeItems[idx]) _gradeItems[idx].region = null;
+    // 原始框位也一并清掉，否则之后拖校准滑块会把这个框又画回来
+    if (_gradeItems[idx]) { _gradeItems[idx].region = null; _gradeItems[idx]._rawRegion = null; }
     const prev = b.previousElementSibling;
     if (prev && prev.classList.contains("gi-imgbox")) prev.remove();
     b.textContent = "已改用整页原图";
@@ -4550,12 +4713,12 @@ function renderMistakes() {
     const metaTags = mistakeMetaTags(m).map(t => "<span class='tag'>" + esc(t) + "</span>").join("");
     const pick = "<input type='checkbox' class='mk-pick' data-mk='" + m.id + "'" + (_mistakePicked.has(m.id) ? " checked" : "") + " style='width:22px;height:22px;flex:0 0 auto'>";
     return "<div class='item'>" + pick + "<div class='grow'>" +
-      "<div class='en'>" + esc(mistakeTitle(m)) + " <span class='pill'>" + (isQ ? "题目" : "单词") + "</span>" +
+      "<div class='en'>" + mathToHtml(mistakeTitle(m)) + " <span class='pill'>" + (isQ ? "题目" : "单词") + "</span>" +
         (m.wrongCount > 1 ? " <span class='pill " + (m.wrongCount >= 3 ? "bad" : "warn") + "'>错" + m.wrongCount + "次</span>" : "") + "</div>" +
       (metaTags ? "<div>" + metaTags + "</div>" : "") +
-      (sub ? "<div class='zh muted'>" + esc(sub) + "</div>" : "") +
-      (isQ && m.analysis && mistakeSourceOf(m) !== "背诵" ? "<div class='zh muted'>" + esc(m.analysis) + "</div>" : "") +
-      (m.contextText ? "<details class='mk-passage'><summary>阅读原文" + (m.contextTitle ? "：" + esc(m.contextTitle) : "") + "（点开）</summary><div class='mk-passage-text'>" + esc(m.contextText) + "</div></details>" : "") +
+      (sub ? "<div class='zh muted'>" + mathToHtml(sub) + "</div>" : "") +
+      (isQ && m.analysis && mistakeSourceOf(m) !== "背诵" ? "<div class='zh muted'>" + mathToHtml(m.analysis) + "</div>" : "") +
+      (m.contextText ? "<details class='mk-passage'><summary>阅读原文" + (m.contextTitle ? "：" + esc(m.contextTitle) : "") + "（点开）</summary><div class='mk-passage-text'>" + mathToHtml(m.contextText) + "</div></details>" : "") +
       (m.photoId ? "<div class='mk-imgbox' data-photo='" + esc(m.photoId) + "' data-region='" + esc(JSON.stringify(m.region || null)) + "'></div>" : "") +
       (m.photoId && m.contextRegion ? "<button class='btn ghost mini' data-ctxphoto='" + esc(m.photoId) + "' data-ctxregion='" + esc(JSON.stringify(m.contextRegion)) + "' style='margin-top:6px'>看文章原图</button>" : "") +
       "<div class='zh muted'>" + esc(m.mistakeDate || "日期未知") +
@@ -4703,9 +4866,9 @@ function renderReview() {
     const metaTags = mistakeMetaTags(m).map(x => "<span class='tag'>" + esc(x) + "</span>").join("");
     const dates = g.tasks.map(t => monthDay(t.reviewDate)).join("、");
     const owed = g.tasks.length > 1 ? "<span class='pill warn'>积欠 " + g.tasks.length + " 次</span>" : "";
-    return "<div class='item'><div class='grow'><div class='en'>" + esc(mistakeTitle(m)) + " <span class='pill'>" + (isQ ? "题目" : "单词") + "</span>" + owed + "</div>" +
+    return "<div class='item'><div class='grow'><div class='en'>" + mathToHtml(mistakeTitle(m)) + " <span class='pill'>" + (isQ ? "题目" : "单词") + "</span>" + owed + "</div>" +
       (metaTags ? "<div>" + metaTags + "</div>" : "") +
-      (sub ? "<div class='zh muted'>" + esc(sub) + "</div>" : "") +
+      (sub ? "<div class='zh muted'>" + mathToHtml(sub) + "</div>" : "") +
       (m.photoId ? "<div class='mk-imgbox' data-photo='" + esc(m.photoId) + "' data-region='" + esc(JSON.stringify(m.region || null)) + "'></div>" : "") +
       "<div class='zh muted'>到期 " + esc(dates) + (g.tasks.length > 1 ? "（共 " + g.tasks.length + " 次，一起消掉）" : "") + "</div></div>" +
       "<button class='btn mini' data-done='" + esc(m.id) + "'>完成</button></div>";
