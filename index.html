@@ -1676,6 +1676,21 @@ function mistakeMetaTags(m) {
   return tags;
 }
 function mistakeTitle(m) { return m.question || m.text || (m.photoId ? "（看图题）" : ""); }
+/** 列表里显示用的标题（错题本 / 复习）。
+ *  听写拍照批改的题目型错题里，question 存的是**读出来的内容**：英语「读中文·写英文」时
+ *  题干是那句中文提示（量我的体温），correctAnswer 才是要写的英文（take my temperature）。
+ *  列表标题要给英文本身，不能把提示语当成题目（用户 2026-12-09 反馈）。
+ *  注意：合并键仍用 mistakeTitle（题干），这里只改显示，免得老数据被拆成两条。 */
+function mistakeDisplayTitle(m) {
+  const q = String(m.question || m.text || "").trim();
+  if (!mistakeIsQuestion(m)) return q;
+  // 只处理听写；试卷里的英译中/中译英题，题干本身就是题目，不能换掉
+  if (mistakeSourceOf(m) !== "听写") return q;
+  const ans = String(m.correctAnswer || "").trim();
+  // 答案有拉丁字母、题干是纯中文 → 说明这是「读中文·写英文」，抬英文上来
+  if (ans && /[a-zA-Z]/.test(ans) && /[一-鿿]/.test(q) && !/[a-zA-Z]/.test(q)) return ans;
+  return q || (m.photoId ? "（看图题）" : "");
+}
 /** 背诵错题：正文可能是几百字，**绝不能**整段塞进列表 / 属性 / AI 提示词。
  *  短摘要就存 analysis 里（finishRecite 写进去的），这里加一道长度兜底，老数据也不会糊屏。 */
 function reciteShortText(m, maxLen) {
@@ -4941,7 +4956,7 @@ function renderMistakes() {
     const metaTags = mistakeMetaTags(m).map(t => "<span class='tag'>" + esc(t) + "</span>").join("");
     const pick = "<input type='checkbox' class='mk-pick' data-mk='" + m.id + "'" + (_mistakePicked.has(m.id) ? " checked" : "") + " style='width:22px;height:22px;flex:0 0 auto'>";
     return "<div class='item'>" + pick + "<div class='grow'>" +
-      "<div class='en'>" + mathToHtml(mistakeTitle(m)) + " <span class='pill'>" + (isQ ? "题目" : "单词") + "</span>" +
+      "<div class='en'>" + mathToHtml(mistakeDisplayTitle(m)) + " <span class='pill'>" + (isQ ? "题目" : "单词") + "</span>" +
         (m.wrongCount > 1 ? " <span class='pill " + (m.wrongCount >= 3 ? "bad" : "warn") + "'>错" + m.wrongCount + "次</span>" : "") + "</div>" +
       (metaTags ? "<div>" + metaTags + "</div>" : "") +
       (sub ? "<div class='zh muted'>" + mathToHtml(sub) + "</div>" : "") +
@@ -5094,7 +5109,7 @@ function renderReview() {
     const metaTags = mistakeMetaTags(m).map(x => "<span class='tag'>" + esc(x) + "</span>").join("");
     const dates = g.tasks.map(t => monthDay(t.reviewDate)).join("、");
     const owed = g.tasks.length > 1 ? "<span class='pill warn'>积欠 " + g.tasks.length + " 次</span>" : "";
-    return "<div class='item'><div class='grow'><div class='en'>" + mathToHtml(mistakeTitle(m)) + " <span class='pill'>" + (isQ ? "题目" : "单词") + "</span>" + owed + "</div>" +
+    return "<div class='item'><div class='grow'><div class='en'>" + mathToHtml(mistakeDisplayTitle(m)) + " <span class='pill'>" + (isQ ? "题目" : "单词") + "</span>" + owed + "</div>" +
       (metaTags ? "<div>" + metaTags + "</div>" : "") +
       (sub ? "<div class='zh muted'>" + mathToHtml(sub) + "</div>" : "") +
       (m.photoId ? "<div class='mk-imgbox' data-photo='" + esc(m.photoId) + "' data-region='" + esc(JSON.stringify(m.region || null)) + "'></div>" : "") +
