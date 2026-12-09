@@ -214,6 +214,16 @@
   .dot { display: inline-block; width: 9px; height: 9px; border-radius: 999px; background: var(--bad); margin-right: 5px; vertical-align: middle; }
   .dot.rec { background: var(--bad); animation: recpulse .9s infinite; }
   @keyframes recpulse { 0%,100% { opacity: 1; } 50% { opacity: .25; } }
+  /* 学校听写错词：整块字比别处大一号（手机上勾词更好点、更好认） */
+  #schoolDictateCard .muted { font-size: 14px; }
+  #schoolDictatePanel label.field { font-size: 14px; }
+  #schoolDictatePanel .chips .chip { font-size: 15px; padding: 6px 12px; }
+  #schoolDictatePanel .pickbox { max-height: 270px; }
+  #schoolDictatePanel .pickbox .grp { font-size: 13px; }
+  #schoolDictatePanel .pickbox .chip { font-size: 16px; padding: 7px 13px; }
+  #schoolDictatePanel .pickbox .chip small { font-size: 13px; }
+  #schoolDictatePanel .mini { font-size: 14px; padding: 7px 12px; }
+  #schoolDictatePanel .pill { font-size: 13px; padding: 3px 9px; }
 </style>
 </head>
 <body>
@@ -464,7 +474,7 @@
       <div id="examPhotoResult" style="margin-top:10px"></div>
     </div>
 
-    <div class="card">
+    <div class="card" id="schoolDictateCard">
       <h2>学校听写错词</h2>
       <p class="muted">学校老师听写错的字词也收进来：选年级 → 科目 → 课次，这一课的词全列出来，错哪个点哪个，一次加进错题本（记作「听写」，自动排复习）。</p>
       <button class="btn blue big" id="btnSchoolDictate">选年级 / 科目 / 课次 → 勾出错词</button>
