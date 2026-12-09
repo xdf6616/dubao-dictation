@@ -465,6 +465,32 @@
     </div>
 
     <div class="card">
+      <h2>学校听写错词</h2>
+      <p class="muted">学校老师听写错的字词也收进来：选年级 → 科目 → 课次，这一课的词全列出来，错哪个点哪个，一次加进错题本（记作「听写」，自动排复习）。</p>
+      <button class="btn blue big" id="btnSchoolDictate">选年级 / 科目 / 课次 → 勾出错词</button>
+      <div id="schoolDictatePanel" style="display:none;margin-top:12px">
+        <label class="field">年级</label>
+        <div class="chips" id="sdGrades"></div>
+        <label class="field">科目</label>
+        <div class="chips" id="sdSubjects"></div>
+        <div id="sdLibBox" style="display:none">
+          <label class="field">词库</label>
+          <div class="chips" id="sdBooks"></div>
+        </div>
+        <label class="field">课次</label>
+        <div class="chips" id="sdLessons"></div>
+        <div class="row" style="gap:8px;margin:0">
+          <button class="btn ghost mini" id="sdAllWords">全选</button>
+          <button class="btn ghost mini" id="sdNoWords">清空</button>
+          <span class="pill" id="sdCount">已勾 0 个错词</span>
+        </div>
+        <div class="pickbox" id="sdWords"></div>
+        <button class="btn primary big" id="sdAdd" style="margin-top:12px">勾好了，加入错题本</button>
+        <div id="sdMsg" class="muted" style="margin-top:8px"></div>
+      </div>
+    </div>
+
+    <div class="card">
       <h2>只收集错题</h2>
       <p class="muted">老师已经批过的卷子：把要收的错题框进去，AI 只识别框内、不判对错，框外一概不管。框不准可以重拖，也可以改用整页识别。</p>
       <input type="file" accept="image/*" id="collectPhoto" style="display:none">
@@ -4310,6 +4336,198 @@ document.getElementById("examPhoto").onchange = async (e) => {
   }
 };
 
+// ===== ③ 学校听写错词：按「年级 → 科目 → 词库 → 课次」调出整课词表，勾出错的直接进错题本 =====
+// 与「试卷批改 / 只收集错题」并列，是第三个入口；落库走 addMistakes，sourceType 固定「听写」。
+const _sd = { open: false, grade: "", subject: "", libId: "", lessons: new Set(), pick: new Set(),
+  autoLesson: "", lessonsTouched: false };
+const SD_NO_GRADE = "未标年级";
+const SD_GRADE_ORDER = ["一年级", "二年级", "三年级", "四年级", "五年级", "六年级"];
+
+/** 词库自己的年级（五 / 五年级 / 五上 都归一成「五年级」），没填的归到「未标年级」 */
+function sdBookGrade(lib) { return normGrade(lib.grade) || SD_NO_GRADE; }
+/** 有词库的年级，按一~六年级排，未标年级放最后 */
+function sdGrades() {
+  const seen = [];
+  listLibraries().forEach(l => { const g = sdBookGrade(l); if (!seen.includes(g)) seen.push(g); });
+  const rank = g => { const i = SD_GRADE_ORDER.indexOf(g); return i >= 0 ? i : (g === SD_NO_GRADE ? 99 : 50); };
+  return seen.sort((a, b) => rank(a) - rank(b));
+}
+/** 这个年级下有哪几科（只列真的有词库的） */
+function sdSubjectsOf(grade) {
+  const seen = [];
+  listLibraries().filter(l => sdBookGrade(l) === grade).forEach(l => {
+    const s = libSubject(l);
+    if (!seen.includes(s)) seen.push(s);
+  });
+  return ["chinese", "english"].filter(s => seen.includes(s));
+}
+function sdBooks() {
+  return listLibraries().filter(l => sdBookGrade(l) === _sd.grade && libSubject(l) === _sd.subject);
+}
+function sdBook() {
+  const books = sdBooks();
+  return books.find(l => l.id === _sd.libId) || books[0] || null;
+}
+/** 换了年级 / 科目 / 词库：下游的课次和勾选全部作废（课本都不一样了） */
+function sdResetBelow() {
+  _sd.libId = ""; _sd.lessons.clear(); _sd.pick.clear();
+  _sd.autoLesson = ""; _sd.lessonsTouched = false;
+  const msg = document.getElementById("sdMsg");
+  if (msg) msg.innerHTML = "";   // 换了年级/科目，上一轮「已加入」的提示就不适用了
+}
+function sdPickedRows(lib) {
+  const rows = [];
+  if (!lib) return rows;
+  lib.lessons.filter(l => _sd.lessons.has(l.id)).forEach(l =>
+    l.items.forEach(it => { if (_sd.pick.has(wordKey(l.id, it.id))) rows.push({ lesson: l, item: it }); }));
+  return rows;
+}
+/** 换了课次后，把已经看不见的词从勾选里去掉（不误删仍在显示的） */
+function sdPrunePick(lib) {
+  const valid = new Set();
+  if (lib) lib.lessons.filter(l => _sd.lessons.has(l.id)).forEach(l => l.items.forEach(it => valid.add(wordKey(l.id, it.id))));
+  [..._sd.pick].forEach(k => { if (!valid.has(k)) _sd.pick.delete(k); });
+}
+function sdUpdateCount(lib) {
+  const el = document.getElementById("sdCount");
+  if (el) el.textContent = "已勾 " + sdPickedRows(lib).length + " 个错词";
+}
+function renderSdWords(lib) {
+  const box = document.getElementById("sdWords");
+  if (!box) return;
+  const groups = lib ? lib.lessons.filter(l => _sd.lessons.has(l.id)) : [];
+  if (!groups.length) { box.innerHTML = "<span class='muted'>先在上面选课次</span>"; sdUpdateCount(lib); return; }
+  box.innerHTML = groups.map(l =>
+    "<div class='grp'>" + esc(l.name) + " · " + l.items.length + " 个</div>" +
+    "<div class='chips'>" + l.items.map(it =>
+      "<button class='chip" + (_sd.pick.has(wordKey(l.id, it.id)) ? " on" : "") + "' data-sdw='" + esc(wordKey(l.id, it.id)) + "'>" +
+      esc(it.en) + (it.zh ? "<small>" + esc(it.zh) + "</small>" : "") + "</button>"
+    ).join("") + "</div>"
+  ).join("");
+  box.querySelectorAll("button[data-sdw]").forEach(b => {
+    b.onclick = () => {
+      const k = b.dataset.sdw;
+      if (_sd.pick.has(k)) _sd.pick.delete(k); else _sd.pick.add(k);
+      b.classList.toggle("on", _sd.pick.has(k));
+      sdUpdateCount(lib);
+    };
+  });
+  sdUpdateCount(lib);
+}
+function renderSchoolDictate() {
+  const panel = document.getElementById("schoolDictatePanel");
+  if (!panel) return;
+  panel.style.display = _sd.open ? "block" : "none";
+  if (!_sd.open) return;
+  const gBox = document.getElementById("sdGrades"), sBox = document.getElementById("sdSubjects");
+  const lBox = document.getElementById("sdLessons"), bBox = document.getElementById("sdBooks");
+  const libBox = document.getElementById("sdLibBox");
+  const grades = sdGrades();
+  if (!grades.length) {
+    gBox.innerHTML = "<span class='muted'>还没有词库</span>";
+    sBox.innerHTML = ""; lBox.innerHTML = ""; bBox.innerHTML = "";
+    libBox.style.display = "none";
+    document.getElementById("sdWords").innerHTML =
+      "<div class='muted'>先到「词库」页把本学期的词表粘贴进去（记得填年级），这里才能按课调出词表。</div>";
+    document.getElementById("sdCount").textContent = "已勾 0 个错词";
+    return;
+  }
+  if (!grades.includes(_sd.grade)) { _sd.grade = grades[0]; sdResetBelow(); }
+  gBox.innerHTML = grades.map(g =>
+    "<button class='chip" + (g === _sd.grade ? " on" : "") + "' data-sdg='" + esc(g) + "'>" + esc(g) + "</button>").join("") +
+    (grades.includes(SD_NO_GRADE) ? "<span class='muted' style='font-size:12px'>没填年级的词库归在「未标年级」，可到「词库」页补上</span>" : "");
+  gBox.querySelectorAll("button[data-sdg]").forEach(b => b.onclick = () => {
+    if (_sd.grade === b.dataset.sdg) return;
+    _sd.grade = b.dataset.sdg; _sd.subject = ""; sdResetBelow(); renderSchoolDictate();
+  });
+  const subs = sdSubjectsOf(_sd.grade);
+  if (!subs.includes(_sd.subject)) { _sd.subject = subs[0] || ""; sdResetBelow(); }
+  sBox.innerHTML = subs.map(s =>
+    "<button class='chip" + (s === _sd.subject ? " on" : "") + "' data-sds='" + s + "'>" + subjectLabel(s) + "</button>").join("") ||
+    "<span class='muted'>这个年级还没有词库</span>";
+  sBox.querySelectorAll("button[data-sds]").forEach(b => b.onclick = () => {
+    if (_sd.subject === b.dataset.sds) return;
+    _sd.subject = b.dataset.sds; sdResetBelow(); renderSchoolDictate();
+  });
+  const books = sdBooks();
+  if (!books.some(b => b.id === _sd.libId)) { sdResetBelow(); _sd.libId = books[0] ? books[0].id : ""; }
+  libBox.style.display = books.length > 1 ? "block" : "none";
+  if (books.length > 1) {
+    bBox.innerHTML = books.map(b =>
+      "<button class='chip" + (b.id === _sd.libId ? " on" : "") + "' data-sdb='" + esc(b.id) + "'>" + esc(b.name) + "</button>").join("");
+    bBox.querySelectorAll("button[data-sdb]").forEach(b => b.onclick = () => {
+      if (_sd.libId === b.dataset.sdb) return;
+      _sd.libId = b.dataset.sdb; sdResetBelow(); _sd.libId = b.dataset.sdb; renderSchoolDictate();
+    });
+  }
+  const lib = sdBook();
+  if (!lib) {
+    lBox.innerHTML = "<span class='muted'>先选年级和科目</span>";
+    renderSdWords(null);
+    return;
+  }
+  const ids = lib.lessons.map(l => l.id);
+  [..._sd.lessons].forEach(id => { if (!ids.includes(id)) _sd.lessons.delete(id); });
+  // 第一次进来先默认选中第一课，点开就能看到词；用户自己点过课次之后就不再自动选
+  if (!_sd.lessons.size && !_sd.lessonsTouched && lib.lessons.length) {
+    _sd.lessons.add(lib.lessons[0].id); _sd.autoLesson = lib.lessons[0].id;
+  }
+  lBox.innerHTML = lib.lessons.map(l =>
+    "<button class='chip" + (_sd.lessons.has(l.id) ? " on" : "") + "' data-sdl='" + esc(l.id) + "'>" +
+    esc(l.name) + " (" + l.items.length + ")</button>").join("");
+  lBox.querySelectorAll("button[data-sdl]").forEach(b => b.onclick = () => {
+    const id = b.dataset.sdl, auto = _sd.autoLesson;
+    _sd.lessonsTouched = true; _sd.autoLesson = "";
+    // 还在「默认第一课」状态时点别的课：直接换过去，不跟第一课混着选
+    if (auto && auto !== id) { _sd.lessons.clear(); _sd.lessons.add(id); }
+    else if (_sd.lessons.has(id)) _sd.lessons.delete(id);
+    else _sd.lessons.add(id);
+    sdPrunePick(lib);
+    renderSchoolDictate();
+  });
+  renderSdWords(lib);
+}
+document.getElementById("btnSchoolDictate").onclick = () => {
+  _sd.open = !_sd.open;
+  renderSchoolDictate();
+  if (_sd.open) document.getElementById("schoolDictatePanel").scrollIntoView({ behavior: "smooth", block: "nearest" });
+};
+document.getElementById("sdAllWords").onclick = () => {
+  const lib = sdBook();
+  if (!lib) { toast("先选年级 / 科目 / 课次"); return; }
+  const groups = lib.lessons.filter(l => _sd.lessons.has(l.id));
+  if (!groups.length) { toast("先在上面选课次"); return; }
+  groups.forEach(l => l.items.forEach(it => _sd.pick.add(wordKey(l.id, it.id))));
+  renderSdWords(lib);
+};
+document.getElementById("sdNoWords").onclick = () => {
+  _sd.pick.clear();
+  renderSdWords(sdBook());
+};
+document.getElementById("sdAdd").onclick = () => {
+  const lib = sdBook();
+  if (!lib) { toast("先选年级 / 科目 / 课次"); return; }
+  const rows = sdPickedRows(lib);
+  if (!rows.length) { toast("先勾出错的词"); return; }
+  const lang = libSubject(lib);
+  const lessonNames = [];
+  rows.forEach(r => { if (!lessonNames.includes(r.lesson.name)) lessonNames.push(r.lesson.name); });
+  const brandNew = addMistakes("school-" + Date.now(), rows.map(r => ({
+    expected: r.item.en, actual: "", zh: r.item.zh || "",
+    language: lang, contentType: lang,
+    grade: lib.grade || "", subject: subjectLabel(lang),
+    lessonName: r.lesson.name
+  })));
+  _sd.pick.clear();
+  renderSdWords(lib);
+  const again = rows.length - brandNew.length;
+  const msg = document.getElementById("sdMsg");
+  if (msg) msg.innerHTML = "<span style='color:var(--ok)'>✓</span> 已加入错题本 " + rows.length + " 个（" +
+    esc(lessonNames.join("、")) + "）：" + esc(rows.slice(0, 8).map(r => r.item.en).join("、")) + (rows.length > 8 ? " 等" : "") +
+    (again > 0 ? "　其中 " + again + " 个原本就在错题本里，已记「又错一次」" : "");
+  toast("已加入错题本 " + rows.length + " 个");
+};
+
 // ② 只收集错题：先框选，AI 只识别框内
 document.getElementById("btnCollectPhoto").onclick = () => document.getElementById("collectPhoto").click();
 document.getElementById("collectPhoto").onchange = async (e) => {
@@ -6225,6 +6443,7 @@ standardizeTtsVoices();   // 旧版存过的方言音色 / 自定义音色 → �
 function renderAll() {
   renderLibraries();
   renderDictateSetup();
+  renderSchoolDictate();   // 学校听写错词：年级/科目/课次跟着词库变（没展开时直接 return）
   renderReciteLibraries();
   renderReciteSetup();
   renderMistakes();
