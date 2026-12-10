@@ -572,7 +572,7 @@
         <button class="btn ghost mini" id="btnSumPrev">← 上一期</button>
         <button class="btn ghost mini" id="btnSumNext">下一期 →</button>
       </div>
-      <p class="muted" style="margin-top:8px">听写错误逐个列出、错 2 次及以上标出「错N次」并点名重点关注；试卷错误按科目列出知识点。</p>
+      <p class="muted" style="margin-top:8px">听写错词逐个列出、错 2 次及以上标出「错N次」；试卷错误按科目列出知识点。</p>
       <div id="summaryBody" style="margin-top:12px"></div>
       <div class="row" style="gap:10px;margin-top:8px">
         <button class="btn ghost grow" id="btnSumCopy">复制文字</button>
@@ -856,6 +856,27 @@ function cleanEnglish(text) {
   return t.trim();
 }
 
+// 释义里常常自带英文原形：「came  come的过去式」「books  book的复数」。
+// 这类中文一律以语法标签开头，可以据此把这几个英文字并回中文，不当成新词条。
+const ZH_GRAMMAR_HEAD = /^(的|过去式|过去分词|现在分词|复数|比较级|最高级|第三人称|单数|原形|缩写|同义词|反义词|过去)/;
+function looksLikeGrammarZh(zh) {
+  const t = String(zh || "").replace(/^[\s,，、；;:：|｜.。·\-]+/, "").replace(/^[（(【\[]+/, "");
+  return ZH_GRAMMAR_HEAD.test(t);
+}
+/** 英文末尾的词其实是释义的一部分（come的过去式）→ 搬回中文。搬不动时返回 null */
+function splitZhGrammarTail(en, zh) {
+  const words = String(en || "").trim().split(/\s+/).filter(Boolean);
+  if (words.length < 2 || !looksLikeGrammarZh(zh)) return null;
+  const last = words.pop().replace(/^[（(【\[]+/, "").replace(/[）)\]】]+$/, "");
+  if (!last) return null;
+  let out = last + String(zh || "");
+  // 括号原本是配对的（(come的过去式)），搬完剩下半边就补掉
+  const open = (out.match(/[（(【\[]/g) || []).length;
+  const close = (out.match(/[）)】\]]/g) || []).length;
+  if (close > open) out = out.replace(/[）)\]】]\s*$/, "").trim();
+  return { en: words.join(" "), zh: out.trim() };
+}
+
 function splitMixedLinePairs(line) {
   const spans = [];
   const enRe = /[a-zA-Z][a-zA-Z''\-]+(?:\s+[a-zA-Z][a-zA-Z''\-]+)*/g;
@@ -876,6 +897,12 @@ function splitMixedLinePairs(line) {
       .trim();
     if (!new RegExp("[" + CN + "]").test(zh)) continue;
     if (/[a-zA-Z]/.test(zh)) return [];
+    if (looksLikeGrammarZh(zh)) {
+      // 这一段英文只是上一条释义里的原形（came 来 come的过去式）
+      const tail = splitZhGrammarTail(en, zh);
+      if (tail && tail.en) { pairs.push({ en: tail.en, zh: tail.zh }); continue; }
+      if (pairs.length && !tail) { pairs[pairs.length - 1].zh += en + zh; continue; }
+    }
     pairs.push({ en, zh });
   }
   return pairs.length >= 2 ? pairs : [];
@@ -920,8 +947,12 @@ function parseEnglishPairs(text) {
         const rawEn = line.slice(0, firstCn).trim();
         const rawZh = line.slice(firstCn).trim();
         const en = cleanEnglish(rawEn);
-        const zh = rawZh.replace(/\s*\(.*?\)\s*$/, "").replace(/^[,，、\s]+/, "").trim();
-        if (en && zh) { pairs.push({ en, zh }); continue; }
+        let zh = rawZh.replace(/\s*\(.*?\)\s*$/, "").replace(/^[,，、\s]+/, "").trim();
+        // 「came come的过去式」：末尾的 come 属于中文释义，不是词条的一部分
+        const tail = splitZhGrammarTail(en, zh);
+        const enFinal = tail ? tail.en : en;
+        if (tail) zh = tail.zh;
+        if (enFinal && zh) { pairs.push({ en: enFinal, zh }); continue; }
       }
       if (firstCn >= 0 && firstEn >= 0 && firstCn < firstEn) {
         const rawEn = line.slice(firstEn).trim();
@@ -986,7 +1017,8 @@ function parseEnglishWords(text) {
     if (!cleaned || !/[a-zA-Z]/.test(cleaned)) continue;
     const extracted = cleaned.split(/[\s,，、；;]+/).filter(w => {
       const wc = w.trim().toLowerCase();
-      return wc.length >= 2 && /[a-zA-Z]/.test(w) && !seen.has(wc);
+      // 夹着中文的「come的过去式」不是单词，别把释义当词条
+      return wc.length >= 2 && /[a-zA-Z]/.test(w) && !new RegExp("[" + CN + "]").test(w) && !seen.has(wc);
     });
     for (const w of extracted) {
       seen.add(w.toLowerCase());
@@ -5978,6 +6010,10 @@ function openPrintWindow(title, bodyHtml) {
     ".q{margin:9px 0} .blank{display:inline-block;border-bottom:1px solid #333;min-width:64px;margin:0 7px}" +
     ".fill{display:block;border-bottom:1px solid #555;height:26px;margin:12px 0}" +
     ".ch{font-size:19px;font-weight:700} .py{color:#666;font-size:12px} .u{text-decoration:underline;text-underline-offset:3px}" +
+    ".sub{font-size:12px;color:#666;margin:14px 0 4px} .muted{color:#888}" +
+    ".chips{line-height:1.9} .pill{display:inline-block;border:1px solid #999;border-radius:12px;padding:1px 8px;margin:0 6px 6px 0;font-size:13px}" +
+    ".pill small{margin-left:5px;color:#555;font-size:11px} .pill .x{margin-left:4px;font-weight:700}" +
+    ".tag{display:inline-block;border:1px solid #ccc;border-radius:6px;padding:0 6px;margin-right:6px;font-size:12px}" +
     "@page{margin:14mm}";
   w.document.write("<!doctype html><html lang='zh'><head><meta charset='utf-8'><title>" + esc(title) +
     "</title><style>" + css + "</style></head><body>" + bodyHtml + "</" + "body></html>");
@@ -6119,10 +6155,9 @@ function renderSummary(markSeen) {
   document.querySelectorAll("#summaryKind .chip").forEach(c => c.classList.toggle("on", c.dataset.kind === _summaryKind));
   document.getElementById("btnSumNext").disabled = periodRange(_summaryKind, _summaryAnchor).key >= periodRange(_summaryKind, today()).key;
   const box = document.getElementById("summaryBody");
-  let html = "<div class='sub'>总结文字</div>";
-  html += "<div class='sumtext'>" + esc(summaryText(stats)) + "</div>";
+  let html = "";
   if (stats.empty) {
-    html += "<p class='muted' style='margin-top:10px'>这一期还没有数据。去「听写」做一次听写、去「背诵」背一篇，或把错题加进错题本，这里就会自动汇总。</p>";
+    html += "<p class='muted'>这一期还没有数据。去「听写」做一次听写、去「背诵」背一篇，或把错题加进错题本，这里就会自动汇总。</p>";
   } else {
     html += "<div class='sub'>本期明细</div>" + summaryDetailHtml(stats);
   }
@@ -6172,6 +6207,36 @@ function summaryDetailHtml(stats) {
   });
   return rows.join("");
 }
+/** 明细的纯文本版（复制用），跟页面上看到的「本期明细」一致 */
+function summaryDetailText(stats) {
+  if (!stats || stats.empty) return "这一期还没有数据";
+  const out = [(stats.kind === "week" ? "本周总结" : "本月总结") + "（" + stats.range.label + "）", "本期明细"];
+  const wordText = ws => ws.map(w => {
+    const zh = String(w.zh || "").trim();
+    return w.title + (zh ? " " + zh : "") + (w.times > 1 ? "（错" + w.times + "次）" : "");
+  }).join("、");
+  stats.dictations.forEach(d => {
+    const ws = stats.wrongWords.filter(w => w.key === d.key);
+    out.push(d.key + "听写：" + (d.lessons.length ? d.lessons.join("、") : "未记课次") +
+      "｜" + (ws.length ? wordText(ws) : "全对"));
+  });
+  const orphanSubj = [];
+  stats.wrongWords.forEach(w => { if (!orphanSubj.includes(w.key)) orphanSubj.push(w.key); });
+  orphanSubj.filter(k => !stats.dictations.some(d => d.key === k)).forEach(k => {
+    out.push(k + "错词：" + wordText(stats.wrongWords.filter(w => w.key === k)));
+  });
+  stats.examGroups.forEach(g => {
+    out.push("试卷 · " + g.subject + "：" + (g.points.length ? g.points.join("、") : "未标注知识点"));
+  });
+  reciteBySubject(stats).forEach(x => {
+    const label = (x.subject ? x.subject + "背诵" : "背诵") +
+      (x.count ? "（本期 " + x.count + " 篇次）" : "");
+    out.push(label + "：" + (x.groups.length
+      ? x.groups.map(g => "《" + g.name + "》错" + g.times + "次").join("、")
+      : "没有背错"));
+  });
+  return out.join("\n");
+}
 function currentSummaryText() {
   return summaryText(_summaryStats || collectSummary(_summaryKind, _summaryAnchor));
 }
@@ -6202,14 +6267,14 @@ function copyText(text, okMsg) {
 document.getElementById("btnSumCopy").onclick = () => {
   const stats = _summaryStats;
   if (stats && stats.empty) { toast("这一期还没有数据"); return; }
-  copyText(currentSummaryText());
+  copyText(summaryDetailText(stats));
 };
 document.getElementById("btnSumPrint").onclick = () => {
   const stats = _summaryStats;
   if (stats && stats.empty) { toast("这一期还没有数据"); return; }
   const title = (_summaryKind === "week" ? "本周总结" : "本月总结") + " · " + stats.range.label;
   const body = "<h1>" + esc(title) + "</h1><div class='meta'>嘟宝听写</div>" +
-    "<div class='sumtext' style='background:none;padding:0;white-space:pre-wrap'>" + esc(currentSummaryText()) + "</div>";
+    "<h2>本期明细</h2>" + summaryDetailHtml(stats);
   openPrintWindow(title, body);
 };
 function markSummarySeen() {
