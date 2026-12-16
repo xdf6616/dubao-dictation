@@ -383,7 +383,7 @@
 
     <div class="card" id="checkReviewBox" style="display:none">
       <div class="row between"><h2 style="margin:0" id="checkReviewTitle">复习核对</h2><span class="pill" id="checkReviewPill"></span></div>
-      <p class="muted" id="checkReviewHint" style="margin:8px 0 0">逐条勾「对/错」后点下面按钮：对的自动销账，错的留到明天。多轮复习会自动接上下一轮。</p>
+      <p class="muted" id="checkReviewHint" style="margin:8px 0 0">语文、英语在同一批里听完。写错的点「错」标出来（没点的都算对），再点下面按钮：对的自动销账，错的留到明天。</p>
       <button class="btn primary big" id="btnFinishReview" style="margin-top:12px">完成本批复习</button>
     </div>
 
@@ -537,7 +537,7 @@
       <button class="btn primary big" id="btnReviewDictate" style="margin-top:10px">听写今日复习（<span id="reviewDictateCount">0</span> 个）</button>
       <button class="btn blue big" id="btnReviewExam" style="margin-top:8px">今日试卷复习（<span id="reviewExamCount">0</span> 道）</button>
       <button class="btn big" id="btnReviewRecite" style="margin-top:8px;background:#e8f0fe;color:var(--blue)">今日背诵复习（<span id="reviewReciteCount">0</span> 篇）</button>
-      <p class="muted" style="margin-top:8px">按艾宾浩斯排期：错词当天起的第 1、2、4、7、15、30 天到期。听写复习：对的自动销账，错的明天再来；试卷复习：出卷即销账。<br>
+      <p class="muted" style="margin-top:8px">按艾宾浩斯排期：错词当天起的第 1、2、4、7、15、30 天到期。听写复习：语文、英语合成一批听，听完点一次就整批销账（只留你点了「错」的）；试卷复习：出卷即销账。<br>
       漏了几天没复习的会<b>合成一条</b>（标「积欠 N 次」），点一次「完成」把欠的几期一起消掉，后面的排期不受影响。</p>
       <div id="reviewList"></div>
     </div>
@@ -3849,8 +3849,11 @@ function applyDictateSetupMode() {
     note.style.display = _mistakeDict ? "block" : "none";
     if (_mistakeDict) {
       const n = _mistakeDict.items.length;
+      const cn = _mistakeDict.items.filter(it => it.language === "chinese").length;
+      const en = n - cn;
+      const countText = (cn && en) ? ("语文 " + cn + " · 英语 " + en) : (n + " 个");
       const preview = _mistakeDict.items.slice(0, 6).map(it => it.en).join("、");
-      note.innerHTML = "<div class='row between'><span class='pill bad'>错题听写</span><span class='pill'>" + n + " 个</span></div>" +
+      note.innerHTML = "<div class='row between'><span class='pill bad'>错题听写</span><span class='pill'>" + countText + "</span></div>" +
         "<p class='muted' style='margin:8px 0 0'>" + esc(preview) + (n > 6 ? " 等" : "") + "　—　先调好下面的遍数/间隔再开始</p>";
     }
   }
@@ -4188,7 +4191,9 @@ document.getElementById("btnToCheck").onclick = () => {
   const lib = getLibrary(dictState.libId);
   const meta = dictState.meta || {};
   const lang = meta.lang || libSubject(lib);
-  const grade = meta.grade || (lib && lib.grade) || "", subject = meta.subject || subjectLabel(lang);
+  const grade = meta.grade || (lib && lib.grade) || "";
+  // 错题听写里语文、英语混批时 meta.lang = "mixed"，没有单一科目，就别把 "mixed" 写进日志
+  const subject = meta.subject || (lib ? subjectLabel(lang) : "");
   _checkItems = dictState.items.map(it => ({
     id: it.id, en: it.en, zh: it.zh,
     language: it.language || lang,
@@ -4213,6 +4218,7 @@ document.getElementById("btnToCheck").onclick = () => {
 // =====================================================================
 let _checkItems = [];
 let _checkMarks = {}; // id -> true(对) / false(错)
+let _checkAdded = new Set(); // 本次核对里已经加过错题本的条目（防重复计错；不清对/错标记，复习还要用）
 
 /** 「核对」搬到听写页后就地展开：不跳页，也不再自动载入课次覆盖本次听写结果 */
 function openDictateCheck() {
@@ -4235,6 +4241,7 @@ document.getElementById("btnCheckCollapse").onclick = closeDictateCheck;
 function renderCheckList(items) {
   _checkItems = items;
   _checkMarks = {};
+  _checkAdded = new Set();
   const box = document.getElementById("checkList");
   if (!items.length) { box.innerHTML = "<div class='empty'>没有可核对的词</div>"; return; }
   box.innerHTML = items.map((it, i) =>
@@ -4264,12 +4271,15 @@ function applyBulkMark() {
 }
 
 document.getElementById("btnAddMistakes").onclick = () => {
-  const wrong = _checkItems.filter(it => _checkMarks[it.id] === false);
-  if (!wrong.length) { toast("没有勾选「错」的词"); return; }
+  // 已经加过的这批不再重复计错；也不清掉对/错标记（复习核对还要靠它算销账）
+  const markedWrong = _checkItems.filter(it => _checkMarks[it.id] === false);
+  if (!markedWrong.length) { toast("没有勾选「错」的词"); return; }
+  const wrong = markedWrong.filter(it => !_checkAdded.has(it.id));
+  if (!wrong.length) { toast("这几个已经加入过错题本了"); return; }
   const sessionId = "ev-" + Date.now();
   addMistakes(sessionId, wrong.map(it => ({ expected: it.en, actual: "", zh: it.zh, language: it.language || "english", contentType: it.language || "english", grade: it.grade || "", subject: it.subject || "", lessonName: it.lessonName || "" })));
+  wrong.forEach(it => _checkAdded.add(it.id));
   toast("已加入错题本：" + wrong.length + " 个");
-  _checkMarks = {};
 };
 
 // =====================================================================
@@ -5058,25 +5068,30 @@ function mistakeDictationLang(m) {
   return (m.language && m.language !== "mixed") ? m.language : "english";
 }
 function startDictateFromMistakes(picked) {
-  const langs = new Set(picked.map(mistakeDictationLang));
-  if (langs.size > 1) { toast("选中的错题既有英语又有语文，请分开听写"); return; }
-  const lang = [...langs][0] || "english";
+  // 语文、英语可以混在同一批：朗读/显示都是按条目自己的 mode 走的（见 speakItem / showStage），
+  // 所以每条各带一个 mode，整批按原顺序读下来就行，不再分成两批。
   const items = picked.map(m => {
+    const lang = mistakeDictationLang(m);
     const zh = mistakeDictateHint(m);
     const it = {
       id: m.id, en: mistakeAnswer(m), zh,
       lessonName: m.lessonName || "", language: lang,
       grade: m.grade || "", subject: m.subject || subjectLabel(lang)
     };
-    // 英语逐条定模式：有中文提示→读中文·写英文；没有（拍照听写批改那种）→读英文·写英文
-    if (lang === "english") it.mode = zh ? "dictate-zh" : "dictate-en";
+    if (lang === "chinese") it.mode = "zh-listen";            // 读词语·写汉字
+    else it.mode = zh ? "dictate-zh" : "dictate-en";          // 英语：有中文提示读中文，没有就读英文
     return it;
   }).filter(it => it.en);
   if (!items.length) { toast("选中的错题没有可听写的内容"); return; }
-  const mode = lang === "chinese" ? "zh-listen" : (items[0].mode || "dictate-zh");
+  const langs = [...new Set(items.map(it => it.language))];
+  const mixed = langs.length > 1;
   unlockSpeech();
   // 先进「设置」页（错题态）：让用户调每词遍数 / 间隔 / 语速，再点开始
-  _mistakeDict = { items, meta: { lang, grade: "", subject: subjectLabel(lang) }, mode };
+  _mistakeDict = {
+    items,
+    meta: { lang: mixed ? "mixed" : langs[0], grade: "", subject: mixed ? "" : subjectLabel(langs[0]) },
+    mode: items[0].mode
+  };
   showView("dictate");
   document.getElementById("dictateSetup").style.display = "block";
   document.getElementById("dictatePlayer").style.display = "none";
@@ -5176,7 +5191,7 @@ function updateCheckReviewBox() {
 function launchReviewRound() {
   const r = _reviewRound;
   if (!r || r.idx >= r.rounds.length) return;
-  _checkItems = []; _checkMarks = {};                 // 清掉上一轮核对痕迹
+  _checkItems = []; _checkMarks = {}; _checkAdded = new Set();   // 清掉上一轮核对痕迹
   startDictateFromMistakes(r.rounds[r.idx].mistakes);
   if (!_mistakeDict) { _reviewRound = null; return; } // 无可听写内容 → 整轮回滚
   updateCheckReviewBox();
@@ -5185,12 +5200,8 @@ function launchReviewRound() {
 document.getElementById("btnReviewDictate").onclick = () => {
   const ms = dueMistakesBySource("听写").filter(m => mistakeAnswer(m));
   if (!ms.length) { toast("今天没有到期的听写复习"); return; }
-  const zh = ms.filter(m => mistakeDictationLang(m) === "chinese");
-  const en = ms.filter(m => mistakeDictationLang(m) !== "chinese");
-  const rounds = [];
-  if (zh.length) rounds.push({ lang: "chinese", mistakes: zh }); // 语文先
-  if (en.length) rounds.push({ lang: "english", mistakes: en }); // 英语后
-  _reviewRound = { rounds, idx: 0 };
+  // 语文、英语合成一批（原来按语言拆两轮，要来回听两遍、还得多点一次）
+  _reviewRound = { rounds: [{ lang: "mixed", mistakes: ms }], idx: 0 };
   launchReviewRound();
 };
 
@@ -5210,18 +5221,21 @@ document.getElementById("btnReviewExam").onclick = () => {
 
 document.getElementById("btnFinishReview").onclick = () => {
   if (!_reviewRound) return;
-  const correctIds = _checkItems.filter(it => _checkMarks[it.id] === true).map(it => it.id);
-  const n = completeReviewTasksForMistakes(correctIds); // 只销「对的」
+  // 没勾的默认算「对」：复习完了点一下整批销账；只有明确点了「错」的才留到明天
+  const wrongIds = new Set(_checkItems.filter(it => _checkMarks[it.id] === false).map(it => it.id));
+  const settleIds = _checkItems.filter(it => !wrongIds.has(it.id)).map(it => it.id);
+  const n = completeReviewTasksForMistakes(settleIds);
   _reviewRound.idx++;
   if (_reviewRound.idx < _reviewRound.rounds.length) {
     toast("本轮销账 " + n + " 个，继续下一轮复习");
     launchReviewRound();                                // 自动接第二轮，家长不用再点
     return;
   }
-  _reviewRound = null; _checkItems = []; _checkMarks = {};
+  const left = wrongIds.size;
+  _reviewRound = null; _checkItems = []; _checkMarks = {}; _checkAdded = new Set();
   closeDictateCheck();
   showView("review");
-  toast("今日听写复习完成，销账 " + n + " 个 🎉");
+  toast("今日听写复习完成，销账 " + n + " 个" + (left ? "，还有 " + left + " 个错的留到明天" : " 🎉"));
 };
 
 // =====================================================================
