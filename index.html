@@ -502,7 +502,7 @@
 
     <div class="card">
       <h2>只收集错题</h2>
-      <p class="muted">老师已经批过的卷子：把要收的错题框进去，AI 只识别框内、不判对错，框外一概不管。框不准可以重拖，也可以改用整页识别。</p>
+      <p class="muted">老师已经批过的卷子：把要收的错题框进去，AI 只收框内的题、不判对错；框外别的题不会收，但框内小题用到的阅读短文和大题要求会自动从整页带上。框不准可以重拖，也可以改用整页识别。</p>
       <input type="file" accept="image/*" id="collectPhoto" style="display:none">
       <button class="btn blue big" id="btnCollectPhoto">拍照 / 选图 → 框选错题</button>
       <div id="collectCropper" style="margin-top:10px"></div>
@@ -1638,6 +1638,7 @@ function addQuestionMistakes(sessionId, items, meta) {
       // 共享文章这次识别得更完整时一并刷新（同题再错）
       if (item.contextText) { hit.contextTitle = item.contextTitle || ""; hit.contextText = item.contextText; }
       if (item.contextRegion) hit.contextRegion = normRegion(item.contextRegion);
+      if (item.groupText) hit.groupText = item.groupText;
       if (item.hasFigure) hit.hasFigure = true;
       // 背诵的「错误点摘要」就是这条记录的正文 → 命中合并时一并刷新，否则永远停在第一次
       if (sourceType === "背诵") {
@@ -1666,6 +1667,8 @@ function addQuestionMistakes(sessionId, items, meta) {
       contextTitle: item.contextTitle || "",
       contextText: item.contextText || "",
       contextRegion: normRegion(item.contextRegion),
+      // 大题要求（多个小题共用）：如「选出划线部分发音不同的一项」，随每道错题各存一份
+      groupText: item.groupText || "",
       hasFigure: item.hasFigure === true,
       wrongCount: 1,
       mistakeDate,
@@ -1752,9 +1755,10 @@ function mistakeToText(m) {
   }
   if (mistakeIsQuestion(m)) {
     const tags = (m.knowledgeTags && m.knowledgeTags.length) ? "｜知识点：" + m.knowledgeTags.join("、") : "";
-    // 阅读题：把共享文章原文一起交给 AI，否则出同类题 / 复习时看不到材料
+    // 大题要求 / 阅读题共享文章：一起交给 AI，否则出同类题 / 复习时看不到规则和材料
+    const grp = m.groupText ? "【大题要求】" + String(m.groupText).slice(0, 400) + "\n" : "";
     const ctx = m.contextText ? "【阅读原文】" + String(m.contextText).slice(0, 900) + "\n" : "";
-    return prefix + ctx + "题目：" + (m.question || m.text) + "｜孩子答：" + (m.childAnswer || "") + "｜正确：" + (m.correctAnswer || "") + tags;
+    return prefix + grp + ctx + "题目：" + (m.question || m.text) + "｜孩子答：" + (m.childAnswer || "") + "｜正确：" + (m.correctAnswer || "") + tags;
   }
   return prefix + (m.text || "") + (m.zh ? "（" + m.zh + "）" : "");
 }
@@ -2446,7 +2450,7 @@ const GRADE_SYSTEM_PROMPT = `你是一位经验丰富的教师，正在批改学
 3. 判断答案是否正确（给出分数 0-100）
 4. 提供简要的题目解析
 5. 标注知识点标签
-6. 如果题目原文中有文字底部有下划线（划线部分），在 question 中用 __文字__ 标记出来
+6. question 只写印刷体题干：填空的空格 / 横线保留成空白 ______，孩子写在横线上的答案、题旁的手写都只放进 childAnswer，不能抄进 question；只有印刷体本身底部带下划线（划线部分）才在 question 中用 __文字__ 标记出来
 7. 先看卷面报头 / 标题 / 题型，判断这是哪个**年级**（如「五年级」）、哪个**科目**（语文 / 数学 / 英语 等），填进顶层 grade 和 subject；看不出就留空字符串
 8. 每道题给出 region：这道题在整张图片中的位置，用 [x1,y1,x2,y2] 表示，四个数都是 0~1 的相对坐标（左上角为原点，x 向右、y 向下）。必须框住**题干 + 图形/表格/竖式 + 孩子的作答**；数学的几何图、统计图、线段图、作图题的手绘图尤其不能漏，图形与题目分开时取能同时覆盖两者的最大框。没有把握也给出最佳估计
 9. 含图形 / 表格 / 图示 / 需要画图的题，把 has_figure 设为 true；纯文字题设为 false
@@ -2465,8 +2469,13 @@ const GRADE_SYSTEM_PROMPT = `你是一位经验丰富的教师，正在批改学
 - question 里只写这道题自己的题干和选项，不要把整篇文章重复抄进每道题
 - 一篇文章配多道题时，passages 里只放一条，不要重复
 
+【多个小题共用的大题要求】
+- 若几道小题共用同一个大题规则（如「选出下列每组单词中划线部分发音不同的一项」「判断对错」），把规则原文放进顶层 groups：[{"id":"g1","text":"大题规则原文"}]，这些小题的 group_id 填 "g1"
+- question 只写小题本身，不要把大题规则重复抄进 question；没有共用规则的小题 group_id 为 ""，整页没有时 groups 为 []
+- groups 只抄图上真实存在的大题规则，不要编造
+
 非常重要：只输出原始 JSON 对象，不要 markdown 代码块、不要 json 标记、不要任何额外文字。直接以 { 开头：
-{"grade":"五年级","subject":"语文","passages":[{"id":"p1","title":"阅读短文","text":"（节选）与题目相关的材料段落","region":[0.05,0.05,0.95,0.35]}],"items":[{"question_id":1,"question":"题目内容","childAnswer":"学生写的答案","correctAnswer":"正确答案","is_correct":true,"score":100,"analysis":"简要解析","knowledge_tags":["知识点1"],"region":[0.05,0.38,0.95,0.48],"passage_id":"p1","has_figure":false}]}
+{"grade":"五年级","subject":"语文","groups":[],"passages":[{"id":"p1","title":"阅读短文","text":"（节选）与题目相关的材料段落","region":[0.05,0.05,0.95,0.35]}],"items":[{"question_id":1,"question":"题目内容","childAnswer":"学生写的答案","correctAnswer":"正确答案","is_correct":true,"score":100,"analysis":"简要解析","knowledge_tags":["知识点1"],"region":[0.05,0.38,0.95,0.48],"passage_id":"p1","group_id":"","has_figure":false}]}
 
 注意：
 - 每道题分数 0-100，完全正确给 100，部分正确根据程度给分
@@ -2505,12 +2514,15 @@ function buildDictationPrompt(expect) {
 // 只收集题目模式：不判对错，把整页题目连同已印的正确答案、孩子写的答案都整理出来
 const EXTRACT_SYSTEM_PROMPT = `你是一位题目整理助手，正在把一张图片（可能是试卷、作业，或已用软件整理过的错题页）上的题目识别成结构化数据。
 只做整理，**不要判断对错、不要打分**。
-图片可能已经被框选裁剪过：只处理图中能看到的内容，框外的内容一律不要管、不要脑补。
+图片可能已经被框选裁剪过：只识别框选范围内的题目，框外看不全的其他题目不要收、不要脑补；但框内小题所属的阅读短文 / 大题要求如果图片里能看到，必须一并整理进 passages / groups，不能只收小题把文章和规则丢掉。
 
 对每一道题提取：
-1. 题号与题目原文（选择题含选项；原文中有下划线的地方用 __文字__ 标出）
+1. 题号与题目原文（选择题含选项）。**只抄印刷体题干，绝不能把孩子手写的字抄进 question**
+   - 填空的空格 / 横线：保留成空白的下划线（如 "______ ______ to do eye exercises."），横线上孩子写了什么都不要放进 question
+   - 只有**印刷体本身**底部带下划线（例如「画出下划线部分」「解释划线词语」）才用 __文字__ 标出；手写答案所在的那条横线不算
+   - 题目原文里的空格被孩子填满了，也要还原成空白横线
 2. 标准答案（correctAnswer）：图上若已印有正确答案就照抄；没有就留空字符串
-3. 孩子写的答案（childAnswer）：图上有孩子手写作答就识别出来；没有就留空字符串
+3. 孩子写的答案（childAnswer）：孩子在横线上填的、题旁写的、括号里写的、划掉重写的，全部照原样识别放进这里（保留拼写错误，不要帮他改对）；没有手写就留空字符串
 4. 简要解析（analysis）：这道题考什么、易错点在哪（没把握可写短一点）
 5. 知识点标签（knowledge_tags）：1-3 个
 6. 题目位置（region）：这道题在整张图片中的位置，用 [x1,y1,x2,y2] 表示，四个数都是 0~1 的相对坐标（左上角为原点，x 向右、y 向下）。必须框住**题干 + 图形/表格/竖式 + 孩子写的答案**；数学的几何图、统计图、线段图、作图题的手绘图尤其不能漏，图形与题目分开时取能同时覆盖两者的最大框。没有把握也给出最佳估计
@@ -2521,20 +2533,34 @@ const EXTRACT_SYSTEM_PROMPT = `你是一位题目整理助手，正在把一张�
 - region 是相对**整张图片宽度和高度**的 0~1 比例，不是像素，也不是相对某一行文字
 - x1 必须包含题号、尽量靠左；x2 要覆盖到该题末尾和孩子的作答；宁可框宽一点、上下多留一点，也不要只框住中间几个字
 
+【多个小题共用的大题要求】
+- 很多题目是这样：上面一行是这道大题的规则（如「选出下列每组单词中划线部分发音不同的一项」「判断下列句子正误，对的打 √，错的打 ×」「按要求改写句子」），下面跟着（1）（2）（3）等若干小题。孩子可能只错了其中几道小题，也要把规则带上
+- 把大题规则原文放进顶层 groups：[{"id":"g1","text":"大题规则原文"}]；属于这个大题的小题，group_id 填 "g1"
+- 小题的 question 只写小题本身，不要把大题规则重复抄进 question；即使只框到/只收集了其中几道小题，也要把对应规则填进 groups
+- 没有共用规则的小题，group_id 填 ""；整页没有大题规则时 groups 给 []
+- 阅读题的短文仍放 passages，大题规则放 groups，两者可以同时存在
+- groups 只抄图上真实存在的大题规则，不要编造
+
 【阅读题共享材料】
-- 多道题共用同一篇文章时，把材料放进顶层 passages：[{"id":"p1","title":"短文标题","text":"材料原文","region":[x1,y1,x2,y2]}]
-- text 只抄与题目相关的段落，最多 400 字，更长就节选并写「（节选）」；不要整篇逐字誊抄，输出越短越不容易超时
+- 凡是阅读题（语文现代文 / 文言文、英语阅读理解、完形填空等），**哪怕这次只收集其中 1 道小题，也必须把对应短文放进 passages**，不能只收小题把文章丢掉
+- 把材料放进顶层 passages：[{"id":"p1","title":"短文标题","text":"材料原文","region":[x1,y1,x2,y2]}]
+- title 写短文标题或题型（没有标题就写「阅读短文」「第 1 篇」等）；text 抄与题目直接相关的原文
+- text 最多 400 字，更长就节选并在开头写「（节选）」；不要整篇逐字誊抄，输出越短越不容易超时
 - 属于该材料的题填 passage_id（如 "p1"），其余填空字符串 ""；question 只写本题题干和选项，不要重复抄文章
-- 一篇文章配多道题时 passages 里只放一条
+- 一篇文章配多道题时 passages 里只放一条，配了 passage_id 的每道小题都共用这一条
+- 文章在哪一页、哪一段都要带去：读不懂文章就答不对题，不能因为「只收集错题」就省略文章
 
 要求：
 - 先看报头 / 标题 / 题型，判断这是哪个**年级**（如「五年级」）、哪个**科目**（语文 / 数学 / 英语 等），填进顶层 grade 和 subject；看不出就留空字符串
 - 逐题完整列出，不要遗漏，不要编造图上没有的题
 - 一页全是错题也要全部收进来
 - 看不清的地方留空，不要瞎猜
+- 记住检查有没有「多个小题共用的大题要求」：有就放进 groups，并在对应小题里填 group_id
+- 记住检查是不是阅读题：有阅读短文就必须放进 passages，并在对应小题里填 passage_id（只收集 1 道小题也要带文章）
+- 再强调一遍：question 里不能出现孩子手写的答案。例如印刷题干是 "Don't forget to do eye exercises. (同义句转换) ______ ______ to do eye exercises."，横线上孩子写了 "Never forget"，则 question 写 "Don't forget to do eye exercises. (同义句转换) ______ ______ to do eye exercises."，childAnswer 写 "Never forget"（题旁如果还写了别的，也一并写进 childAnswer）
 
 非常重要：只输出原始 JSON 对象，不要 markdown 代码块、不要任何额外文字。直接以 { 开头：
-{"grade":"五年级","subject":"数学","passages":[],"items":[{"question_id":1,"question":"题目原文","childAnswer":"孩子写的答案","correctAnswer":"标准答案","analysis":"简要解析","knowledge_tags":["知识点1"],"region":[0.05,0.12,0.95,0.30],"passage_id":"","has_figure":true}]}`;
+{"grade":"五年级","subject":"数学","groups":[{"id":"g1","text":"大题规则原文，没有就空数组"}],"passages":[],"items":[{"question_id":1,"question":"题目原文","childAnswer":"孩子写的答案","correctAnswer":"标准答案","analysis":"简要解析","knowledge_tags":["知识点1"],"region":[0.05,0.12,0.95,0.30],"passage_id":"","group_id":"","has_figure":true}]}`;
 
 const SIMILAR_QUESTIONS_PROMPT = `你是一位教学专家。下面是一组学生做错的题目/词语。
 
@@ -2832,8 +2858,16 @@ function normalizeGradeItems(j) {
     region: normRegion(p && p.region)
   })).filter(p => p.text || p.region);
   const passageById = new Map(passages.map(p => [p.id, p]));
+  // 大题要求（多个小题共用）：如「选出划线部分发音不同的一项」，每个小题各存一份，
+  // 这样只收集错的那几道小题时，规则不会跟着丢。
+  const groups = (Array.isArray(j.groups) ? j.groups : []).map((g, i) => ({
+    id: String((g && g.id) || ("g" + (i + 1))),
+    text: String((g && g.text) || "").trim()
+  })).filter(g => g.text);
+  const groupById = new Map(groups.map(g => [g.id, g]));
   const items = (j.items || []).map((item, idx) => {
     const p = passageById.get(String(item.passage_id || "")) || null;
+    const grp = groupById.get(String(item.group_id || "")) || null;
     return {
       question_id: item.question_id || idx + 1,
       question: item.question || "",
@@ -2847,7 +2881,8 @@ function normalizeGradeItems(j) {
       hasFigure: item.has_figure === true,
       contextTitle: p ? p.title : "",
       contextText: p ? p.text : "",
-      contextRegion: p ? p.region : null
+      contextRegion: p ? p.region : null,
+      groupText: grp ? grp.text : ""
     };
   });
   const correctCount = items.filter(i => i.is_correct).length;
@@ -2882,10 +2917,31 @@ async function directGrade(body) {
   const promptText = mode === "collect" ? EXTRACT_SYSTEM_PROMPT
     : mode === "exam" ? GRADE_SYSTEM_PROMPT
     : (expect.length ? buildDictationPrompt(expect) : GRADE_SYSTEM_PROMPT);
+  // 只收集错题框选时：除了框内局部图，再把整页原图当参考图一起发过去。
+  // 框外的阅读短文 / 大题要求 AI 在局部图里根本看不到，只收小题就会丢掉文章和规则。
+  const ctxImg = (mode === "collect" && body.contextImage) ? body.contextImage : "";
   const content = [{ type: "text", text: promptText }];
-  content.push({ type: "image_url", image_url: { url: "data:image/jpeg;base64," + body.image } });
+  if (ctxImg) {
+    content[0].text = promptText +
+      "\n\n【本次给了两张图】" +
+      "\n- 图1 = 整页原图：只用来查找上下文（阅读短文原文、大题要求/规则、题号说明、文章标题），**不要**识别图1里框选范围以外的其他题目" +
+      "\n- 图2 = 框选出来的局部图：只识别图2里的题目，题目编号和内容都以图2为准" +
+      "\n- 图2里的小题如果属于图1里的某篇阅读短文或某条大题要求，去图1把原文抄进 passages / groups，并给对应小题填 passage_id / group_id；哪怕只框到 1 道小题，也要把短文 / 规则带上" +
+      "\n- 小题的 region 一律以图2（局部图）为基准；来自图1的 passages / groups 不要填 region（填 null）" +
+      "\n- passages / groups 的原文要照图1抄全，不要因为不在图2里就省略";
+    content.push({ type: "image_url", image_url: { url: "data:image/jpeg;base64," + ctxImg } });
+    content.push({ type: "text", text: "上面是图1（整页原图，仅供查阅读短文 / 大题要求）。下面是图2（框选局部，只识别这张图里的题目，region 也以这张图为准）：" });
+    content.push({ type: "image_url", image_url: { url: "data:image/jpeg;base64," + body.image } });
+  } else {
+    content.push({ type: "image_url", image_url: { url: "data:image/jpeg;base64," + body.image } });
+  }
   const j = await callJSON(visionConf(), [{ role: "user", content }], 8192, 0.1);
-  return normalizeGradeItems(j);
+  const res = normalizeGradeItems(j);
+  if (ctxImg) {
+    // 两图模式下来自整页的短文区域没有可靠坐标，宁可不给，免得「看文章原图」裁错位置
+    (res.items || []).forEach(it => { it.contextRegion = null; });
+  }
+  return res;
 }
 
 async function directSimilar(body) {
@@ -4374,7 +4430,11 @@ async function runGrade(mode, imageDataUrl, cropRect, out, fullDataUrl) {
       " 秒（整页试卷约十几秒到一分钟，请别切走页面；网络断了会自动重试一次）";
   }, 1000);
   try {
-    let res = await apiPost("/grade", { image: stripPrefix(imageDataUrl), mode });
+    // 框选识别时把整页原图也带上，供 AI 找框外的阅读短文 / 大题要求（整页识别时不重复发）
+    let res = await apiPost("/grade", {
+      image: stripPrefix(imageDataUrl), mode,
+      contextImage: (mode === "collect" && cropRect && fullDataUrl) ? stripPrefix(fullDataUrl) : ""
+    });
     if (res && res.error) throw new Error(res.error);
     res = mapGradeResultToFull(res, cropRect);
     renderGradeResult(res, out, mode, fullDataUrl, cropRect);
@@ -4690,6 +4750,7 @@ function renderGradeResult(res, out, mode, fullDataUrl, cropRect) {
       const pill = isCollect ? "<span class='pill'>题目</span>"
         : "<span class='pill " + (it.is_correct ? "ok" : "bad") + "'>" + (it.is_correct ? "对" : "错") + "</span>";
       return "<div class='item gr-item'><div class='grow'>" +
+        (it.groupText ? "<div class='zh muted'>大题要求：" + mathToHtml(it.groupText) + "</div>" : "") +
         "<div class='en'>" + (i + 1) + ". " + mathToHtml(it.question || it.correctAnswer || "（纯图形题，见下方原图）") + "</div>" +
         (sub ? "<div class='zh muted'>" + sub + "</div>" : "") +
         (it.analysis ? "<div class='zh muted'>" + mathToHtml(it.analysis) + "</div>" : "") +
@@ -4775,7 +4836,7 @@ let _cropRect = [0.06, 0.06, 0.94, 0.94];   // 相对整张图的 [x1,y1,x2,y2]
 function openCollectCropper(dataUrl, cropBox, out) {
   _cropRect = [0.06, 0.06, 0.94, 0.94];
   cropBox.innerHTML =
-    "<p class='muted' style='margin:0 0 8px'>拖动方框圈住要收的错题，拖四角可调大小；框外的内容 AI 一律不看。</p>" +
+    "<p class='muted' style='margin:0 0 8px'>拖动方框圈住要收的错题，拖四角可调大小。框外别的题目不会收；但框内小题用到的阅读短文 / 大题要求，会自动从整页里带上。</p>" +
     "<div class='crop-stage' id='cropStage'><img src='" + dataUrl + "' alt='待框选图片'>" +
     "<div class='crop-box' id='cropSel'>" +
     "<i class='crop-handle tl' data-corner='tl'></i><i class='crop-handle tr' data-corner='tr'></i>" +
@@ -4998,6 +5059,7 @@ function renderMistakes() {
     const metaTags = mistakeMetaTags(m).map(t => "<span class='tag'>" + esc(t) + "</span>").join("");
     const pick = "<input type='checkbox' class='mk-pick' data-mk='" + m.id + "'" + (_mistakePicked.has(m.id) ? " checked" : "") + " style='width:22px;height:22px;flex:0 0 auto'>";
     return "<div class='item'>" + pick + "<div class='grow'>" +
+      (m.groupText ? "<div class='zh muted'>大题要求：" + mathToHtml(m.groupText) + "</div>" : "") +
       "<div class='en'>" + mathToHtml(mistakeDisplayTitle(m)) + " <span class='pill'>" + (isQ ? "题目" : "单词") + "</span>" +
         (m.wrongCount > 1 ? " <span class='pill " + (m.wrongCount >= 3 ? "bad" : "warn") + "'>错" + m.wrongCount + "次</span>" : "") + "</div>" +
       (metaTags ? "<div>" + metaTags + "</div>" : "") +
@@ -5156,7 +5218,9 @@ function renderReview() {
     const metaTags = mistakeMetaTags(m).map(x => "<span class='tag'>" + esc(x) + "</span>").join("");
     const dates = g.tasks.map(t => monthDay(t.reviewDate)).join("、");
     const owed = g.tasks.length > 1 ? "<span class='pill warn'>积欠 " + g.tasks.length + " 次</span>" : "";
-    return "<div class='item'><div class='grow'><div class='en'>" + mathToHtml(mistakeDisplayTitle(m)) + " <span class='pill'>" + (isQ ? "题目" : "单词") + "</span>" + owed + "</div>" +
+    return "<div class='item'><div class='grow'>" +
+      (m.groupText ? "<div class='zh muted'>大题要求：" + mathToHtml(m.groupText) + "</div>" : "") +
+      "<div class='en'>" + mathToHtml(mistakeDisplayTitle(m)) + " <span class='pill'>" + (isQ ? "题目" : "单词") + "</span>" + owed + "</div>" +
       (metaTags ? "<div>" + metaTags + "</div>" : "") +
       (sub ? "<div class='zh muted'>" + mathToHtml(sub) + "</div>" : "") +
       (m.photoId ? "<div class='mk-imgbox' data-photo='" + esc(m.photoId) + "' data-region='" + esc(JSON.stringify(m.region || null)) + "'></div>" : "") +
