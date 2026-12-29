@@ -132,6 +132,13 @@
   .thumb { width: 100%; border-radius: 10px; margin-top: 8px; }
   /* 错题原图：列表里的缩略图 + 点开的大图查看器 */
   .mk-imgbox { margin-top: 8px; }
+  /* 图片型错题（自动分题收的）：文字区下面另起一行放整张题目图，占满卡片宽度，手机上也看得清 */
+  .item.mk-has-full { border-bottom: 0; padding-bottom: 4px; }
+  .mk-imgbox.mk-full { width: 100%; margin: 0 0 6px; padding: 0 0 10px; border-bottom: 1px solid var(--line); }
+  .mk-imgbox.mk-full img { max-height: 320px; }
+  /* 错题卡片右侧的操作按钮（同类题 / 删）成组排列；图片型错题里竖着排，避免换行后掉到左下角 */
+  .item > .mk-acts { display: flex; gap: 6px; align-items: center; flex: 0 0 auto; }
+  .item.mk-has-full > .mk-acts { flex-direction: column; align-items: stretch; }
   .mk-imgbox img {
     display: block; width: 100%; max-height: 230px; object-fit: contain;
     border: 1px solid var(--line); border-radius: 10px; background: #fff;
@@ -224,6 +231,30 @@
   #schoolDictatePanel .pickbox .chip small { font-size: 13px; }
   #schoolDictatePanel .mini { font-size: 14px; padding: 7px 12px; }
   #schoolDictatePanel .pill { font-size: 13px; padding: 3px 9px; }
+  /* 只收集错题（自动分题）：整页图上叠出每道题的框，框右侧点 + 选中 */
+  .qp-stage { position: relative; display: block; width: 100%; line-height: 0; user-select: none; -webkit-user-select: none; }
+  .qp-stage > img { display: block; width: 100%; border-radius: 10px; border: 1px solid var(--line); }
+  .qp-box {
+    position: absolute; box-sizing: border-box; border: 2px dashed rgba(37, 99, 235, .55);
+    background: rgba(37, 99, 235, .05); border-radius: 4px; cursor: pointer;
+  }
+  .qp-box.on { border-style: solid; border-color: var(--blue); background: rgba(37, 99, 235, .13); z-index: 2; }
+  .qp-box.saved { border-style: solid; border-color: var(--ok); background: rgba(22, 163, 74, .10); cursor: default; }
+  .qp-plus {
+    position: absolute; right: 3px; top: 50%; transform: translateY(-50%);
+    width: 28px; height: 28px; padding: 0; border-radius: 50%; border: 2px solid #fff;
+    background: var(--blue); color: #fff; font-size: 20px; font-weight: 700; line-height: 1;
+    display: flex; align-items: center; justify-content: center;
+    box-shadow: 0 1px 5px rgba(0, 0, 0, .28); cursor: pointer; font-family: inherit;
+  }
+  .qp-box.on .qp-plus { background: var(--ok); }
+  .qp-box.saved .qp-plus { background: var(--ok); opacity: .85; }
+  .qp-check { display: flex; align-items: center; gap: 8px; font-size: 14px; margin-top: 10px; }
+  .qp-check input { width: 20px; height: 20px; }
+  .qp-calib { border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; margin-top: 10px; }
+  .qp-calib summary { font-size: 13px; color: var(--muted); cursor: pointer; }
+  .qp-calib label { display: block; font-size: 12px; color: var(--muted); margin: 8px 0 2px; }
+  .qp-calib input[type=range] { width: 100%; }
 </style>
 </head>
 <body>
@@ -502,9 +533,9 @@
 
     <div class="card">
       <h2>只收集错题</h2>
-      <p class="muted">老师已经批过的卷子：把要收的错题框进去，AI 只收框内的题、不判对错；框外别的题不会收，但框内小题用到的阅读短文和大题要求会自动从整页带上。框不准可以重拖，也可以改用整页识别。</p>
+      <p class="muted">拍 / 选一张卷子或作业，AI 自动把整页每道题分别框出来；点题目上的 <b>+</b> 选中要收的错题，再点「保存到错题本」。每道题单独存成一张图片，可选自动去掉手写笔迹只留印刷体。</p>
       <input type="file" accept="image/*" id="collectPhoto" style="display:none">
-      <button class="btn blue big" id="btnCollectPhoto">拍照 / 选图 → 框选错题</button>
+      <button class="btn blue big" id="btnCollectPhoto">拍照 / 选图 → 自动分出每道题</button>
       <div id="collectCropper" style="margin-top:10px"></div>
       <div id="collectPhotoResult" style="margin-top:10px"></div>
     </div>
@@ -572,7 +603,7 @@
         <button class="btn ghost mini" id="btnSumPrev">← 上一期</button>
         <button class="btn ghost mini" id="btnSumNext">下一期 →</button>
       </div>
-      <p class="muted" style="margin-top:8px">听写错词逐个列出、错 2 次及以上标出「错N次」；试卷错误按科目列出知识点。</p>
+      <p class="muted" style="margin-top:8px">听写错词逐个列出、错 2 次及以上标出「错N次」；试卷错误按科目列出错题和知识点。</p>
       <div id="summaryBody" style="margin-top:12px"></div>
       <div class="row" style="gap:10px;margin-top:8px">
         <button class="btn ghost grow" id="btnSumCopy">复制文字</button>
@@ -1631,7 +1662,12 @@ function addQuestionMistakes(sessionId, items, meta) {
       hit.wrongCount = (hit.wrongCount || 1) + 1;
       hit.lastWrongDate = mistakeDate; hit.updatedAt = Date.now();
       // 同题再错时，如果这次拍了更清楚的图，把原图和框位一起刷新；旧图没人用了再删
-      if (meta.photoId) {
+      // 每道题自带一张裁好的小图（_photoId）时优先用它，并标记 imageCard；
+      // 否则沿用整页原图（meta.photoId）+ 框位 region 的老做法
+      if (item._photoId) {
+        if (hit.photoId && hit.photoId !== item._photoId) droppedPhotoIds.add(hit.photoId);
+        hit.photoId = item._photoId; hit.region = [0, 0, 1, 1]; hit.imageCard = true;
+      } else if (meta.photoId) {
         if (hit.photoId && hit.photoId !== meta.photoId) droppedPhotoIds.add(hit.photoId);
         hit.photoId = meta.photoId; hit.region = normRegion(item.region);
       }
@@ -1661,8 +1697,10 @@ function addQuestionMistakes(sessionId, items, meta) {
       language: item.language || "mixed",
       contentType: "题目",
       // 原图（IndexedDB 里的 photoId）+ 这道题在整页中的区域；region 为空 = 显示整页
-      photoId: meta.photoId || "",
-      region: normRegion(item.region),
+      // item._photoId = 这道题自己裁好的整张小图（自动分题时用），此时 region 记成整图 [0,0,1,1]
+      photoId: item._photoId || meta.photoId || "",
+      region: item._photoId ? [0, 0, 1, 1] : normRegion(item.region),
+      imageCard: !!item._photoId,   // 图片型错题：卡片里把这张图放到标题正下方
       // 阅读题共享文章：文字 + 文章在整页中的区域，随每道错题各存一份
       contextTitle: item.contextTitle || "",
       contextText: item.contextText || "",
@@ -1960,6 +1998,17 @@ function collectSummary(kind, anchor) {
     });
   }
   const examMap = {};
+  // 试卷实际错的题目（跟错词一样按「本期错几次」聚合），每条带上自己的知识点
+  const examItems = [];   // [{ subject, title, points, times }]
+  const addExamItem = (rawSubj, title, tags) => {
+    const k = subjKeyOf(rawSubj);
+    const name = String(title || "").trim();
+    if (!name) return;   // 无题干（如纯看图题）只记知识点，不硬造标题
+    let hit = examItems.find(x => x.subject === k && x.title === name);
+    if (!hit) { hit = { subject: k, title: name, points: [], times: 0 }; examItems.push(hit); }
+    hit.times++;
+    (tags || []).forEach(t => { if (t && !hit.points.includes(t)) hit.points.push(t); });
+  };
   const examDate = (m) => [m.mistakeDate, m.lastWrongDate].filter(d => inRange(d, r)).length > 0;
   if (hasWrongLog) {
     (state.wrongLog || []).forEach(e => {
@@ -1967,6 +2016,7 @@ function collectSummary(kind, anchor) {
       const k = subjKeyOf(e.subject);
       examMap[k] = examMap[k] || [];
       (e.knowledgeTags || []).forEach(t => { if (t && !examMap[k].includes(t)) examMap[k].push(t); });
+      addExamItem(e.subject, e.title, e.knowledgeTags);
     });
   } else {
     (state.mistakes || []).forEach(m => {
@@ -1974,9 +2024,15 @@ function collectSummary(kind, anchor) {
       const k = subjKeyOf(m.subject);
       examMap[k] = examMap[k] || [];
       (m.knowledgeTags || []).forEach(t => { if (t && !examMap[k].includes(t)) examMap[k].push(t); });
+      const times = Math.max([...new Set([m.mistakeDate, m.lastWrongDate].filter(d => inRange(d, r)))].length, 1);
+      const title = mistakeDisplayTitle(m) || (m.photoId ? "（看图题）" : "");
+      for (let i = 0; i < times; i++) addExamItem(m.subject, title, m.knowledgeTags);
     });
   }
   const examGroups = Object.keys(examMap).map(k => ({ subject: k, points: examMap[k] }));
+  // 题目按科目分组顺序排（科目内保持首次出现顺序，sort 稳定）
+  const examSubjOrder = examGroups.map(g => g.subject);
+  examItems.sort((a, b) => examSubjOrder.indexOf(a.subject) - examSubjOrder.indexOf(b.subject));
   // 背诵：reciteLog 数「背了几篇次」；wrongLog 按**篇目名**聚合错误次数。两者都**按科目分开**
   //（语文背诵 / 英语背诵——用户 2026-10-10 要求），所以 group 的键是「科目 + 篇目名」。
   const reciteGroups = [];   // [{ subject, name, times }]
@@ -2009,10 +2065,10 @@ function collectSummary(kind, anchor) {
       for (let i = 0; i < times; i++) bumpRecite(m.subject, mistakeTitle(m));
     });
   }
-  const stats = { kind, range: r, dictations, wrongWords, examGroups, reciteGroups, reciteCounts, reciteCount };
+  const stats = { kind, range: r, dictations, wrongWords, examGroups, examItems, reciteGroups, reciteCounts, reciteCount };
   // ⚠️ 加了背诵桶就必须同步改 empty —— 漏了的话，只有背诵数据的那一周总结页会空白；
   // summaryText 先解引用 stats.reciteGroups 再赋值更会硬崩，而 renderSummary 挂在启动路径上（renderAll）。
-  stats.empty = !dictations.length && !wrongWords.length && !examGroups.length && !reciteGroups.length && !reciteCount;
+  stats.empty = !dictations.length && !wrongWords.length && !examGroups.length && !examItems.length && !reciteGroups.length && !reciteCount;
   return stats;
 }
 
@@ -2045,9 +2101,12 @@ function summaryText(stats) {
     }
   });
   if (stats.examGroups.length) {
-    lines.push("试卷错误：" + stats.examGroups.map(g =>
-      g.subject + "：" + (g.points.length ? g.points.join("、") : "（未标注知识点）")
-    ).join("；") + "。");
+    lines.push("试卷错误：" + stats.examGroups.map(g => {
+      const items = (stats.examItems || []).filter(x => x.subject === g.subject);
+      const titles = items.map(it => it.title + (it.times > 1 ? "（错" + it.times + "次）" : "")).join("、");
+      const points = g.points.length ? g.points.join("、") : "（未标注知识点）";
+      return g.subject + "：" + (titles ? titles + "；知识点：" + points : "知识点：" + points);
+    }).join("；") + "。");
   }
   const reciteCount = stats.reciteCount || 0;
   const bySubj = reciteBySubject(stats);
@@ -4655,7 +4714,7 @@ document.getElementById("sdAdd").onclick = () => {
   toast("已加入错题本 " + rows.length + " 个");
 };
 
-// ② 只收集错题：先框选，AI 只识别框内
+// ② 只收集错题：整页自动分题 → 点 + 选题 → 每道题存成一张图（可去手写）
 document.getElementById("btnCollectPhoto").onclick = () => document.getElementById("collectPhoto").click();
 document.getElementById("collectPhoto").onchange = async (e) => {
   const file = e.target.files[0];
@@ -4668,11 +4727,402 @@ document.getElementById("collectPhoto").onchange = async (e) => {
   _gradeCtx = { mode: "collect", photoId: "" };
   try {
     const dataUrl = await fileToCompressedDataURL(file);
-    openCollectCropper(dataUrl, cropBox, out);
+    cropBox.innerHTML = "";
+    await runCollectAuto(dataUrl, out, cropBox);
   } catch (err) {
-    cropBox.innerHTML = "<div class='muted' style='color:var(--bad)'>读取图片失败：" + esc(err.message) + "</div>";
+    cropBox.innerHTML = "";
+    out.innerHTML = "<div class='muted' style='color:var(--bad)'>读取图片失败：" + esc(err.message) + "</div>";
   }
 };
+
+// =====================================================================
+// ===== 只收集错题（自动分题）：整页拆成单题，点 + 选中，存成图片 =====
+// =====================================================================
+let _collectPick = null;   // { items, res, dataUrl, out, picked:Set, saved:Set, saving, cleanCache:Map, img }
+
+async function runCollectAuto(dataUrl, out, cropBox) {
+  _gradeCalib = { dx: 0, pad: 0.02 };
+  const t0 = Date.now();
+  out.innerHTML = "<div class='muted' data-grade-progress>正在上传图片…</div>";
+  const tick = setInterval(() => {
+    const el = out.querySelector("[data-grade-progress]");
+    if (el) el.textContent = "AI 正在把整页拆成单题… 已用时 " + Math.round((Date.now() - t0) / 1000) +
+      " 秒（整页试卷约十几秒到一分钟，请别切走页面）";
+  }, 1000);
+  try {
+    let res = await apiPost("/grade", { image: stripPrefix(dataUrl), mode: "collect", contextImage: "" });
+    if (res && res.error) throw new Error(res.error);
+    clearInterval(tick);
+    renderCollectPicker(res, out, dataUrl, cropBox);
+  } catch (err) {
+    clearInterval(tick);
+    out.innerHTML = "<div class='muted' style='color:var(--bad);line-height:1.65'>识别失败：" + esc(err.message) + "</div>" +
+      "<button class='btn ghost mini' id='btnCollectManual' style='margin-top:8px'>改用手动框选错题</button>";
+    const mb = out.querySelector("#btnCollectManual");
+    if (mb) mb.onclick = () => {
+      out.innerHTML = "";
+      openCollectCropper(dataUrl, cropBox || document.getElementById("collectCropper"), out);
+    };
+  }
+}
+
+function pickRegionStyle(r) {
+  return "left:" + (r[0] * 100) + "%;top:" + (r[1] * 100) + "%;width:" + ((r[2] - r[0]) * 100) + "%;height:" + ((r[3] - r[1]) * 100) + "%";
+}
+function cleanHwPref() {
+  const s = read().settings || {};
+  return s.cleanHandwriting !== false;   // 默认开
+}
+function setCleanHwPref(on) {
+  const st = read();
+  st.settings = Object.assign({}, st.settings || {}, { cleanHandwriting: !!on });
+  save(st);
+}
+
+function renderCollectPicker(res, out, dataUrl, cropBox) {
+  const items = (res && res.items) || [];
+  if (!items.length) {
+    out.innerHTML = "<div class='muted'>没有从这张图里分出题目。可以换一张更清楚、拍全整页的照片，或改用手动框选。</div>" +
+      "<button class='btn ghost mini' id='btnCollectManual' style='margin-top:8px'>改用手动框选错题</button>";
+    const mb = out.querySelector("#btnCollectManual");
+    if (mb) mb.onclick = () => { out.innerHTML = ""; openCollectCropper(dataUrl, cropBox || document.getElementById("collectCropper"), out); };
+    return;
+  }
+  // 记住 AI 原始框位：校准滑块只从原值重算，反复拖动不会累积偏移
+  items.forEach(it => {
+    it._rawRegion = normRegion(it.region);
+    it.region = calibGradeRegion(it._rawRegion, it.hasFigure);
+  });
+  const st = _collectPick = {
+    items, res, dataUrl, out, picked: new Set(), saved: new Set(), saving: false,
+    cleanCache: new Map(), img: null
+  };
+  const noReg = items.filter(it => !it.region).length;
+  out.innerHTML =
+    "<div class='row between'><span class='pill' id='qpCount'>识别到 " + items.length + " 题</span>" +
+      "<button class='btn ghost mini' id='qpViewFull'>查看整页原图</button></div>" +
+    "<p class='muted' style='margin:8px 0 0'>点题目上的 <b>+</b> 选中要收的错题（可多选），再点下面「保存到错题本」。每道题单独裁成一张图片；没点的题不会收。</p>" +
+    "<div class='qp-stage' id='qpStage' style='margin-top:8px'>" +
+      "<img src='" + dataUrl + "' id='qpImg' alt='待分题的试卷照片'>" +
+      items.map((it, i) => it.region
+        ? "<div class='qp-box' data-qi='" + i + "' style='" + pickRegionStyle(it.region) + "'>" +
+            "<button type='button' class='qp-plus' data-qi='" + i + "' aria-label='选中这道题'>+</button></div>"
+        : "").join("") +
+    "</div>" +
+    (noReg ? "<p class='muted' style='margin:6px 0 0'>有 " + noReg + " 道题 AI 没给出位置，这里点不了；可以改用手动框选收它们。</p>" : "") +
+    "<label class='qp-check'><input type='checkbox' id='qpClean'" + (cleanHwPref() ? " checked" : "") + "> 保存前去手写（只留印刷体）</label>" +
+    "<p class='muted' style='margin:4px 0 0'>打开后每道题会用 AI 修一次图（约几秒一张），去掉铅笔 / 钢笔字、涂改和批改痕迹；失败会自动改用原图保存。</p>" +
+    "<div class='row' style='gap:8px;margin-top:10px'>" +
+      "<button class='btn ghost mini' id='qpPreviewClean'>预览去手写效果</button>" +
+      "<button class='btn ghost mini' id='qpManual'>识别不准？改用手动框选</button>" +
+    "</div>" +
+    "<details class='qp-calib'><summary>框位偏了？整体校准</summary>" +
+      "<label>整体左右移动 <span id='qpDxVal'>0%</span>（框整体偏右就往左拉）</label>" +
+      "<input type='range' id='qpDx' min='-20' max='20' step='1' value='0'>" +
+      "<label>框再放大 <span id='qpPadVal'>2%</span>（题目被切掉一点就调大）</label>" +
+      "<input type='range' id='qpPad' min='0' max='12' step='1' value='2'>" +
+      "<div class='row' style='gap:6px;margin-top:8px'><button class='btn ghost mini' id='qpCalibReset'>复位</button></div>" +
+    "</details>" +
+    "<button class='btn primary big' id='qpSave' style='margin-top:12px' disabled>保存到错题本（0）</button>" +
+    "<div class='muted' id='qpMsg' style='margin-top:8px'></div>";
+
+  const stage = out.querySelector("#qpStage");
+  stage.querySelectorAll(".qp-box").forEach(box => {
+    box.onclick = (ev) => { ev.preventDefault(); togglePickBox(+box.dataset.qi); };
+  });
+  out.querySelector("#qpViewFull").onclick = () => openImageViewer(dataUrl);
+  const cleanEl = out.querySelector("#qpClean");
+  cleanEl.onchange = () => { setCleanHwPref(cleanEl.checked); st.cleanCache.clear(); };
+  out.querySelector("#qpPreviewClean").onclick = previewPickClean;
+  out.querySelector("#qpManual").onclick = () => {
+    out.innerHTML = "";
+    openCollectCropper(dataUrl, cropBox || document.getElementById("collectCropper"), out);
+  };
+  const dxEl = out.querySelector("#qpDx"), padEl = out.querySelector("#qpPad");
+  const onCalib = () => {
+    _gradeCalib.dx = (+dxEl.value) / 100;
+    _gradeCalib.pad = (+padEl.value) / 100;
+    out.querySelector("#qpDxVal").textContent = dxEl.value + "%";
+    out.querySelector("#qpPadVal").textContent = padEl.value + "%";
+    st.items.forEach((it, i) => {
+      if (!it._rawRegion) return;
+      it.region = calibGradeRegion(it._rawRegion, it.hasFigure);
+      const el = stage.querySelector(".qp-box[data-qi='" + i + "']");
+      if (el) el.setAttribute("style", pickRegionStyle(it.region));
+    });
+    st.cleanCache.clear();   // 框位变了，之前修好的图不能再用
+  };
+  dxEl.oninput = onCalib;
+  padEl.oninput = onCalib;
+  out.querySelector("#qpCalibReset").onclick = () => {
+    _gradeCalib = { dx: 0, pad: 0.02 };
+    dxEl.value = 0; padEl.value = 2; onCalib();
+  };
+  out.querySelector("#qpSave").onclick = saveCollectPicked;
+  syncPickUi();
+}
+
+function togglePickBox(i) {
+  const st = _collectPick;
+  if (!st || st.saving || st.saved.has(i)) return;
+  if (st.picked.has(i)) st.picked.delete(i); else st.picked.add(i);
+  paintPickBox(i);
+  syncPickUi();
+}
+function paintPickBox(i) {
+  const st = _collectPick;
+  if (!st) return;
+  const el = st.out.querySelector(".qp-box[data-qi='" + i + "']");
+  if (!el) return;
+  const on = st.picked.has(i), saved = st.saved.has(i);
+  el.classList.toggle("on", on && !saved);
+  el.classList.toggle("saved", saved);
+  const plus = el.querySelector(".qp-plus");
+  if (plus) plus.textContent = (saved || on) ? "✓" : "+";
+}
+function syncPickUi() {
+  const st = _collectPick;
+  if (!st) return;
+  const pending = [...st.picked].filter(i => !st.saved.has(i));
+  const countEl = st.out.querySelector("#qpCount");
+  if (countEl) countEl.textContent = "识别到 " + st.items.length + " 题" + (pending.length ? " · 已选 " + pending.length + " 题" : "");
+  const saveBtn = st.out.querySelector("#qpSave");
+  if (!saveBtn) return;
+  if (st.saving) { saveBtn.disabled = true; return; }
+  saveBtn.disabled = !pending.length;
+  saveBtn.textContent = pending.length ? "保存到错题本（" + pending.length + "）"
+    : (st.saved.size ? "已保存 " + st.saved.size + " 题" : "保存到错题本（0）");
+}
+
+// ----- 裁图 & 去手写（AI 修图）-----
+function loadImageDataURL(src) {
+  return new Promise((resolve, reject) => {
+    const im = new Image();
+    im.onload = () => resolve(im);
+    im.onerror = () => reject(new Error("图片解码失败"));
+    im.src = src;
+  });
+}
+/** 按相对坐标裁出一块（四周略留白）；maxSide 限最长边，短边太小会适度放大到修图模型建议的 384 */
+function cropRegionToCanvas(img, region, maxSide) {
+  const W = img.naturalWidth || img.width, H = img.naturalHeight || img.height;
+  const r = normRegion(region) || [0, 0, 1, 1];
+  const padX = (r[2] - r[0]) * 0.02, padY = (r[3] - r[1]) * 0.02;
+  const x1 = Math.max(0, r[0] - padX), y1 = Math.max(0, r[1] - padY);
+  const x2 = Math.min(1, r[2] + padX), y2 = Math.min(1, r[3] + padY);
+  const sx = Math.round(x1 * W), sy = Math.round(y1 * H);
+  const sw = Math.max(8, Math.min(W - sx, Math.round((x2 - x1) * W)));
+  const sh = Math.max(8, Math.min(H - sy, Math.round((y2 - y1) * H)));
+  let scale = Math.min(1, (maxSide || 1400) / Math.max(sw, sh));
+  if (Math.min(sw, sh) * scale < 384) {
+    scale = Math.max(scale, Math.min(384 / Math.min(sw, sh), 2.5, 2048 / Math.max(sw, sh)));
+  }
+  const c = document.createElement("canvas");
+  c.width = Math.max(1, Math.round(sw * scale));
+  c.height = Math.max(1, Math.round(sh * scale));
+  const g = c.getContext("2d");
+  g.fillStyle = "#fff"; g.fillRect(0, 0, c.width, c.height);
+  g.drawImage(img, sx, sy, sw, sh, 0, 0, c.width, c.height);
+  return c;
+}
+function cropRegionToDataURL(img, region, maxSide) {
+  return cropRegionToCanvas(img, region, maxSide).toDataURL("image/jpeg", 0.9);
+}
+/** 把任意图片（dataURL）缩到 maxSide 内并转成白底 JPEG，控制存档体积 */
+async function shrinkImageDataURL(url, maxSide) {
+  const im = await loadImageDataURL(url);
+  const W = im.naturalWidth || im.width, H = im.naturalHeight || im.height;
+  const s = Math.min(1, (maxSide || 1400) / Math.max(W, H));
+  const c = document.createElement("canvas");
+  c.width = Math.max(1, Math.round(W * s)); c.height = Math.max(1, Math.round(H * s));
+  const g = c.getContext("2d");
+  g.fillStyle = "#fff"; g.fillRect(0, 0, c.width, c.height);
+  g.drawImage(im, 0, 0, c.width, c.height);
+  return c.toDataURL("image/jpeg", 0.9);
+}
+
+// 百炼「千问-图像编辑」：同步接口，和云端朗读同一个域名；Key 与看图共用 visionKey
+const IMAGE_EDIT_ENDPOINT = "https://dashscope.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation";
+// 首选经济款；模型下线 / 没开通时自动换下一个试
+const CLEAN_HW_MODELS = ["qwen-image-2.1-turbo", "qwen-image-3.0", "qwen-image-edit-plus"];
+const CLEAN_HW_PROMPT = "这是一道从作业或试卷上裁下来的题目照片。请把图上所有手写的痕迹全部去掉：" +
+  "孩子用铅笔、钢笔、圆珠笔写的答案、草稿、计算、划线、圈画、涂改、擦痕、打勾打叉、红色批改笔迹，全部清除干净；" +
+  "被填过的横线、括号、空格恢复成空白；被写脏的纸面恢复成干净的白色。\n" +
+  "必须原样保留原有的印刷体内容：题号、题目文字、标点、符号、数学公式、选项、印刷的下划线、图形、表格、图片，一个都不要增删或改写；" +
+  "不要改变字体、字号、排版和构图，只去掉手写部分。输出处理后的图片。";
+const CLEAN_HW_NEG = "手写字, 手写答案, 铅笔字, 钢笔字, 涂改, 涂鸦, 多余符号, 错乱文字, 变形, 模糊, 水印";
+
+function editImageRequest(model, dataUrl, withB64) {
+  const conf = visionConf();
+  const endpoint = String(((read().settings || {}).cleanEndpoint) || "").trim() || IMAGE_EDIT_ENDPOINT;
+  const params = { n: 1, watermark: false, prompt_extend: false, negative_prompt: CLEAN_HW_NEG };
+  if (withB64) params.response_format = "b64_json";
+  const ac = new AbortController();
+  const timer = setTimeout(() => { try { ac.abort(); } catch (_) {} }, 90000);
+  return fetch(endpoint, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "Authorization": "Bearer " + conf.key },
+    body: JSON.stringify({
+      model,
+      input: { messages: [{ role: "user", content: [{ image: dataUrl }, { text: CLEAN_HW_PROMPT }] }] },
+      parameters: params
+    }),
+    signal: ac.signal
+  }).then(async res => {
+    clearTimeout(timer);
+    let j = null;
+    try { j = await res.json(); } catch (_) {}
+    if (!res.ok) {
+      const bits = ["HTTP " + res.status, j && j.code, j && j.message].filter(Boolean);
+      const err = new Error(bits.join(" · "));
+      err.status = res.status;
+      throw err;
+    }
+    const content = j && j.output && j.output.choices && j.output.choices[0] &&
+      j.output.choices[0].message && j.output.choices[0].message.content;
+    const first = Array.isArray(content) ? content.find(c => c && c.image) : null;
+    const img = first ? String(first.image || "") : "";
+    if (!img) throw new Error((j && j.message) || "接口没有返回图片");
+    return img;
+  }, e => {
+    clearTimeout(timer);
+    const err = new Error(e && e.name === "AbortError" ? "AI 修图超时（90 秒）"
+      : "网络请求失败（" + ((e && e.message) || "跨域或被拦") + "）");
+    err.status = 0;
+    throw err;
+  });
+}
+/** 调图像编辑模型去掉手写笔迹，返回处理后的图片 dataURL；失败抛错（上层会退回原图） */
+async function aiRemoveHandwriting(dataUrl) {
+  const conf = visionConf();
+  if (!conf.key) throw new Error("还没填千问 Key");
+  const custom = String(((read().settings || {}).cleanModel) || "").trim();
+  const models = custom ? [custom] : CLEAN_HW_MODELS.slice();
+  let lastErr = null;
+  for (const model of models) {
+    let imgUrl;
+    try {
+      imgUrl = await editImageRequest(model, dataUrl, true);
+    } catch (e) {
+      if (e.status === 0) throw e;                        // 网络断 / 超时：换模型也没用
+      if (e.status === 400 || e.status === 404) {
+        // 该模型不支持 b64_json（老版本）→ 退回让它返回临时链接再下载
+        if (/response_format|b64|InvalidParameter/i.test(e.message || "")) {
+          try { imgUrl = await editImageRequest(model, dataUrl, false); }
+          catch (e2) { lastErr = e2; continue; }
+        } else {
+          lastErr = e; continue;                          // 模型不存在 / 没权限 → 换下一个
+        }
+      } else {
+        throw e;                                          // 欠费 / 限流等：直接报给用户
+      }
+    }
+    let out = imgUrl;
+    if (!/^data:image\//i.test(out)) {
+      let r;
+      try { r = await fetch(out); }
+      catch (e) { throw new Error("下载修好的图片失败（" + ((e && e.message) || "跨域") + "）"); }
+      if (!r.ok) throw new Error("下载修好的图片失败：HTTP " + r.status);
+      out = await blobToDataURL(await r.blob());
+    }
+    return out;
+  }
+  throw lastErr || new Error("去手写失败");
+}
+
+/** 取第 idx 题「修好去手写」的图（同一题只修一次，结果缓存） */
+async function collectCleanedDataURL(idx) {
+  const st = _collectPick;
+  if (!st) throw new Error("没有待保存的题目");
+  if (st.cleanCache.has(idx)) return st.cleanCache.get(idx);
+  const it = st.items[idx];
+  if (!st.img) st.img = await loadImageDataURL(st.dataUrl);
+  const raw = cropRegionToDataURL(st.img, it.region, 1400);
+  const edited = await aiRemoveHandwriting(raw);
+  const clean = await shrinkImageDataURL(edited, 1400);
+  st.cleanCache.set(idx, clean);
+  return clean;
+}
+
+async function previewPickClean() {
+  const st = _collectPick;
+  if (!st) return;
+  const idx = [...st.picked].filter(i => !st.saved.has(i)).sort((a, b) => a - b)[0];
+  if (idx === undefined) { toast("先点 + 选一道题"); return; }
+  const btn = st.out.querySelector("#qpPreviewClean");
+  const old = btn ? btn.textContent : "";
+  if (btn) { btn.disabled = true; btn.textContent = "AI 去手写中…"; }
+  try {
+    const clean = await collectCleanedDataURL(idx);
+    openImageViewer(clean);
+  } catch (e) {
+    toast("去手写失败：" + ((e && e.message) || e));
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = old; }
+  }
+}
+
+async function saveCollectPicked() {
+  const st = _collectPick;
+  if (!st || st.saving) return;
+  const idxs = [...st.picked].filter(i => !st.saved.has(i)).sort((a, b) => a - b);
+  if (!idxs.length) return;
+  st.saving = true;
+  const saveBtn = st.out.querySelector("#qpSave");
+  const msg = st.out.querySelector("#qpMsg");
+  const cleanEl = st.out.querySelector("#qpClean");
+  const cleanOn = !!(cleanEl && cleanEl.checked);
+  if (saveBtn) saveBtn.disabled = true;
+  let okN = 0, cleanFail = 0, cleanErr = "";
+  try {
+    if (!st.img) st.img = await loadImageDataURL(st.dataUrl);
+    for (let k = 0; k < idxs.length; k++) {
+      const idx = idxs[k], it = st.items[idx];
+      if (saveBtn) saveBtn.textContent = "正在保存 " + (k + 1) + " / " + idxs.length + " …";
+      if (msg) msg.textContent = "第 " + (k + 1) + " 题：" + (cleanOn ? "AI 去手写中，请稍候…" : "保存中…");
+      try {
+        let dataUrl;
+        if (cleanOn) {
+          try { dataUrl = await collectCleanedDataURL(idx); }
+          catch (e) {
+            cleanFail++;
+            if (!cleanErr) cleanErr = String((e && e.message) || e);
+            dataUrl = cropRegionToDataURL(st.img, it.region, 1400);
+          }
+        } else {
+          dataUrl = cropRegionToDataURL(st.img, it.region, 1400);
+        }
+        const pid = uid("photo");
+        await mediaPut(pid, dataUrlToBlob(dataUrl));
+        it._photoId = pid;
+        addQuestionMistakes("grade-" + Date.now(), [it], {
+          sourceType: "试卷", grade: (st.res && st.res.grade) || "",
+          subject: (st.res && st.res.subject) || "", photoId: ""
+        });
+        st.saved.add(idx); st.picked.delete(idx);
+        paintPickBox(idx);
+        okN++;
+      } catch (e) {
+        toast("第 " + (idx + 1) + " 题保存失败：" + ((e && e.message) || e));
+      }
+    }
+  } catch (e) {
+    toast("保存失败：" + ((e && e.message) || e));
+  }
+  st.saving = false;
+  syncPickUi();
+  const left = idxs.length - okN;
+  if (msg) {
+    msg.innerHTML = "<span style='color:var(--ok)'>✓</span> 已加入错题本 " + okN + " 题" +
+      (cleanFail ? "（其中 " + cleanFail + " 题去手写失败，已用原图保存" +
+        (cleanErr ? "；原因：" + esc(cleanErr.slice(0, 80)) : "") + "）" : "") +
+      (left ? "，还有 " + left + " 题没存上，可再点一次保存" : "") +
+      (okN ? "　<button class='btn ghost mini' id='qpGoMistakes' style='margin-left:4px'>去错题本看</button>" : "");
+    const go = msg.querySelector("#qpGoMistakes");
+    if (go) go.onclick = () => showView("mistakes");
+  }
+  if (okN) toast("已加入错题本 " + okN + " 题");
+}
 
 /** 单题加入：整页原图共享一个 photoId，这道题只记自己的 region / 文章 */
 async function addOneGradeMistake(idx, btn) {
@@ -5044,6 +5494,11 @@ function renderMistakeFilter(list) {
   if (clr) clr.onclick = () => { _mistakeFilter = {}; _mistakeTimeFilter = "all"; renderMistakes(); };
 }
 
+/** 错题附图的容器（错题本 / 复习页共用；真正的 <img> 由 hydrateMistakeImages 异步填）
+ *  full=true = 图片型错题，图片独占整行（放在 .mk-has-full 卡片末尾） */
+function mistakeImageHtml(m, full) {
+  return m.photoId ? "<div class='mk-imgbox" + (full ? " mk-full" : "") + "' data-photo='" + esc(m.photoId) + "' data-region='" + esc(JSON.stringify(m.region || null)) + "'></div>" : "";
+}
 function renderMistakes() {
   const all = listMistakes();
   renderMistakeFilter(all);
@@ -5057,8 +5512,9 @@ function renderMistakes() {
     const isQ = mistakeIsQuestion(m);
     const sub = mistakeSubtitle(m);
     const metaTags = mistakeMetaTags(m).map(t => "<span class='tag'>" + esc(t) + "</span>").join("");
+    const imgHtml = mistakeImageHtml(m);
     const pick = "<input type='checkbox' class='mk-pick' data-mk='" + m.id + "'" + (_mistakePicked.has(m.id) ? " checked" : "") + " style='width:22px;height:22px;flex:0 0 auto'>";
-    return "<div class='item'>" + pick + "<div class='grow'>" +
+    return "<div class='item" + (m.imageCard ? " mk-has-full" : "") + "'>" + pick + "<div class='grow'>" +
       (m.groupText ? "<div class='zh muted'>大题要求：" + mathToHtml(m.groupText) + "</div>" : "") +
       "<div class='en'>" + mathToHtml(mistakeDisplayTitle(m)) + " <span class='pill'>" + (isQ ? "题目" : "单词") + "</span>" +
         (m.wrongCount > 1 ? " <span class='pill " + (m.wrongCount >= 3 ? "bad" : "warn") + "'>错" + m.wrongCount + "次</span>" : "") + "</div>" +
@@ -5066,13 +5522,16 @@ function renderMistakes() {
       (sub ? "<div class='zh muted'>" + mathToHtml(sub) + "</div>" : "") +
       (isQ && m.analysis && mistakeSourceOf(m) !== "背诵" ? "<div class='zh muted'>" + mathToHtml(m.analysis) + "</div>" : "") +
       (m.contextText ? "<details class='mk-passage'><summary>阅读原文" + (m.contextTitle ? "：" + esc(m.contextTitle) : "") + "（点开）</summary><div class='mk-passage-text'>" + mathToHtml(m.contextText) + "</div></details>" : "") +
-      (m.photoId ? "<div class='mk-imgbox' data-photo='" + esc(m.photoId) + "' data-region='" + esc(JSON.stringify(m.region || null)) + "'></div>" : "") +
+      (m.imageCard ? "" : imgHtml) +
       (m.photoId && m.contextRegion ? "<button class='btn ghost mini' data-ctxphoto='" + esc(m.photoId) + "' data-ctxregion='" + esc(JSON.stringify(m.contextRegion)) + "' style='margin-top:6px'>看文章原图</button>" : "") +
       "<div class='zh muted'>" + esc(m.mistakeDate || "日期未知") +
         (m.lastWrongDate && m.lastWrongDate !== m.mistakeDate ? " · 最近错 " + esc(m.lastWrongDate) : "") +
         "</div></div>" +
-      (mistakeSourceOf(m) === "背诵" ? "" : "<button class='btn ghost mini' data-similar='" + esc(mistakeToText(m)) + "'>同类题</button>") +
-      "<button class='btn ghost mini' data-del='" + m.id + "'>删</button></div>";
+      "<div class='mk-acts'>" +
+        (mistakeSourceOf(m) === "背诵" ? "" : "<button class='btn ghost mini' data-similar='" + esc(mistakeToText(m)) + "'>同类题</button>") +
+        "<button class='btn ghost mini' data-del='" + m.id + "'>删</button>" +
+      "</div>" +
+      "</div>" + (m.imageCard ? mistakeImageHtml(m, true) : "");
   }).join("");
   box.querySelectorAll("button[data-ctxphoto]").forEach(b => b.onclick = async () => {
     try {
@@ -5216,16 +5675,18 @@ function renderReview() {
   box.innerHTML = groups.map(g => {
     const m = g.mistake, isQ = mistakeIsQuestion(m), sub = mistakeSubtitle(m);
     const metaTags = mistakeMetaTags(m).map(x => "<span class='tag'>" + esc(x) + "</span>").join("");
+    const imgHtml = mistakeImageHtml(m);
     const dates = g.tasks.map(t => monthDay(t.reviewDate)).join("、");
     const owed = g.tasks.length > 1 ? "<span class='pill warn'>积欠 " + g.tasks.length + " 次</span>" : "";
-    return "<div class='item'><div class='grow'>" +
+    return "<div class='item" + (m.imageCard ? " mk-has-full" : "") + "'><div class='grow'>" +
       (m.groupText ? "<div class='zh muted'>大题要求：" + mathToHtml(m.groupText) + "</div>" : "") +
       "<div class='en'>" + mathToHtml(mistakeDisplayTitle(m)) + " <span class='pill'>" + (isQ ? "题目" : "单词") + "</span>" + owed + "</div>" +
       (metaTags ? "<div>" + metaTags + "</div>" : "") +
       (sub ? "<div class='zh muted'>" + mathToHtml(sub) + "</div>" : "") +
-      (m.photoId ? "<div class='mk-imgbox' data-photo='" + esc(m.photoId) + "' data-region='" + esc(JSON.stringify(m.region || null)) + "'></div>" : "") +
+      (m.imageCard ? "" : imgHtml) +
       "<div class='zh muted'>到期 " + esc(dates) + (g.tasks.length > 1 ? "（共 " + g.tasks.length + " 次，一起消掉）" : "") + "</div></div>" +
-      "<button class='btn mini' data-done='" + esc(m.id) + "'>完成</button></div>";
+      "<button class='btn mini' data-done='" + esc(m.id) + "'>完成</button></div>" +
+      (m.imageCard ? mistakeImageHtml(m, true) : "");
   }).join("");
   // 一次「完成」把这题**所有已到期**的欠账一起销掉；未来排期（第7/15/30天）保持不动
   box.querySelectorAll("button[data-done]").forEach(b => b.onclick = () => {
@@ -6269,7 +6730,16 @@ function summaryDetailHtml(stats) {
       stats.wrongWords.filter(w => w.key === k).map(pill).join("") + "</div>");
   });
   stats.examGroups.forEach(g => {
-    rows.push("<div style='margin:6px 0'><b>试卷 · " + esc(g.subject) + "</b>　" +
+    const items = (stats.examItems || []).filter(x => x.subject === g.subject);
+    const examPill = it => {
+      const cls = it.times >= 3 ? "bad" : it.times === 2 ? "warn" : "blue";
+      return "<span class='pill wchip " + cls + "'>" + esc(it.title) +
+        (it.times > 1 ? "<span class='x'>×" + it.times + "</span>" : "") + "</span>";
+    };
+    rows.push("<div style='margin:6px 0'><b>试卷 · " + esc(g.subject) + "</b>" +
+      (items.length ? "<span class='muted'>　错 " + items.length + " 题</span>" : "") + "</div>" +
+      (items.length ? "<div class='chips'>" + items.map(examPill).join("") + "</div>" : "") +
+      "<div style='margin-top:4px'><span class='muted'>知识点：</span>" +
       (g.points.length ? g.points.map(p => "<span class='tag'>" + esc(p) + "</span>").join("") : "<span class='muted'>未标注知识点</span>") + "</div>");
   });
   reciteBySubject(stats).forEach(x => {
@@ -6304,7 +6774,10 @@ function summaryDetailText(stats) {
     out.push(k + "错词：" + wordText(stats.wrongWords.filter(w => w.key === k)));
   });
   stats.examGroups.forEach(g => {
-    out.push("试卷 · " + g.subject + "：" + (g.points.length ? g.points.join("、") : "未标注知识点"));
+    const items = (stats.examItems || []).filter(x => x.subject === g.subject);
+    const titles = items.map(it => it.title + (it.times > 1 ? "（错" + it.times + "次）" : "")).join("、");
+    if (titles) out.push("试卷 · " + g.subject + "：" + titles);
+    out.push("试卷知识点 · " + g.subject + "：" + (g.points.length ? g.points.join("、") : "未标注知识点"));
   });
   reciteBySubject(stats).forEach(x => {
     const label = (x.subject ? x.subject + "背诵" : "背诵") +
