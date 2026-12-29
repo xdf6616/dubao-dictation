@@ -301,6 +301,12 @@
     <div class="card">
       <h2>拍照词表（AI 识别）</h2>
       <p class="muted">拍/传词表照片，AI 自动识别成词对并按 Unit / 第N课分好，识别后可在下面预览修改。学科跟随上面的「学科选择」。</p>
+      <label class="field">识别内容</label>
+      <div class="chips" id="vocabMode">
+        <button class="chip on" data-vmode="all">整页词表</button>
+        <button class="chip" data-vmode="highlight">荧光笔重点</button>
+      </div>
+      <p class="muted" id="vocabModeHint" style="margin-top:8px"></p>
       <label class="row" style="margin:2px 0 10px"><input type="checkbox" id="vocabAppend" checked style="width:20px;height:20px;flex:0 0 auto"> <span class="grow">多页合并（一本词表拍好几页时勾上，累积到同一个预览里一起保存）</span></label>
       <input type="file" accept="image/*" id="vocabPhoto" style="display:none">
       <button class="btn blue big" id="btnVocabPhoto">拍照 / 选图识别词表</button>
@@ -2688,6 +2694,48 @@ const VOCAB_PARSE_PROMPT = `你是一位教材词表识别助手，正在把一�
 - 逐行识别，不要遗漏、不要编造
 - 只输出 JSON`;
 
+// 拍照「荧光笔重点」模式：只提取老师用荧光笔划出的词 / 短语 / 整句（学生要默写的内容）
+// ⚠️ 这份提示词在 worker/worker.js 里有一份逐字相同的副本，改这里记得同步那边。
+const HIGHLIGHT_PARSE_PROMPT = `你是一位英语课文重点提取助手。这是一页课本（或课堂笔记），老师用荧光笔划出了一些重点词句，学生要把它们默写出来。
+你的任务：只提取**被荧光笔高亮覆盖**的文字，整理成「要默写的英文 + 中文提示」的词对。
+
+一、只认荧光笔：
+- 荧光笔 = 半透明彩色高亮底纹整片涂在字上（黄色、橙色、粉色、绿色、蓝色、紫色……）。
+- 铅笔 / 圆珠笔 / 钢笔的下划线、波浪线、圈画、括号、页边批注、便利贴、印刷体加粗标题都不算荧光笔，一律不要提取。
+- 一句话里只涂到某几个词，就只提取这几个词；整句被涂到才按整句提取。
+- 如果图片里完全没有荧光笔痕迹，units 返回空数组 []，不要拿加粗、下划线或标题凑数。
+
+二、词形规则（最重要，逐条判断）：
+1. 单词：用**原形（词条形式）**。涂到 apples 就写 apple；涂到 looked 就写 look：{"en":"apple","zh":"苹果"}
+2. 特殊形式（不规则变化）：如果涂到的是特殊词的特殊形式，en 就写这个形式本身，zh 写「原形 + 的 + 是什么形式」：
+   - 过去式 / 过去分词：涂到 got → {"en":"got","zh":"get 的过去式"}；涂到 gone → {"en":"gone","zh":"go 的过去分词"}
+   - 不规则复数：涂到 children → {"en":"children","zh":"child 的复数"}
+   - 单复数同形（sheep、fish、deer 这类）：结合上下文判断是复数用法才写 {"en":"sheep","zh":"sheep 的复数"}；单数用法照常 {"en":"sheep","zh":"绵羊"}
+   - 不规则比较级 / 最高级：涂到 better → {"en":"better","zh":"good 的比较级"}
+3. 短语：
+   - 动词短语一律还原成**动词原形**开头：涂到 looked forward to → {"en":"look forward to","zh":"期待"}；涂到 gets up → {"en":"get up","zh":"起床"}；涂到 going to → {"en":"go to","zh":"去"}
+   - 非动词短语（介词短语、名词短语等）按课文里的常用写法原样写：{"en":"in front of","zh":"在……前面"}
+4. 句子：**照抄原来的句子**，一个字不改：{"en":"I usually go to school by bus.","zh":"我通常坐公交车上学。"}
+
+三、中文提示（zh）：
+- 用小学生看得懂的简明中文，只写课文语境里的那个意思（比如课文里 present 是「礼物」就写「礼物」），不要罗列多个义项。
+- 特殊形式的 zh 按第二条的格式写（如「get 的过去式」），不要另外解释；短语 / 句子的 zh 写对应中文意思。
+
+四、其他：
+- en 照原文抄写，不要加音标、序号、引号、词性标注或中文注释；单词除人名、星期、月份等专有名词外一般用小写。
+- 同一个内容重复出现只保留一条（en 忽略大小写比较）；同一个词在文中既划了原形又划了特殊形式，两条都保留。
+- 按图中出现顺序排列：从上到下、从左到右。
+- 不要遗漏、不要编造图中没有的内容。
+
+五、分组：
+- 图中有 Unit / Lesson / 第N课 / 单元 标题，就按它分组（name 用图中原文，如 "Unit 3"、"第2课"）。
+- 没有标题就全部放进一组，name 填 "课文重点"。
+
+六、输出：只输出原始 JSON 对象，不要 markdown 代码块、不要任何多余文字，直接以 { 开头：
+{"grade":"","term":"","subject":"english","units":[{"name":"Unit 3","items":[{"en":"delicious","zh":"美味的"},{"en":"look forward to","zh":"期待"},{"en":"got","zh":"get 的过去式"},{"en":"sheep","zh":"sheep 的复数"},{"en":"I usually go to school by bus.","zh":"我通常坐公交车上学。"}]}]}
+- grade：几年级（看不出留空）；term：只填「上」或「下」（看不出留空）；subject：英语填 "english"，语文填 "chinese"
+- 语文课本（汉字）：en = 被划的词语或句子原文，zh = 它的拼音（不会就留空），其余规则相同`;
+
 // 拍照 / 粘贴 → 背诵库（篇目：一篇一条，正文只放原文）
 // ⚠️ 这份提示词在 worker/worker.js 里有一份逐字相同的副本，改这里记得同步那边。
 const RECITE_PARSE_PROMPT = `你是一位课文识别助手，正在把一张照片或一段文字整理成「背诵篇目库」。
@@ -3015,8 +3063,11 @@ async function directSimilar(body) {
 
 async function directParseVocab(body) {
   if (!body || !body.image) return { error: "缺少词表图片" };
-  const hint = body.subject === "chinese" ? "这是一张语文词表。" : "这是一张英语词表。";
-  const content = [{ type: "text", text: VOCAB_PARSE_PROMPT + "\n\n" + hint }];
+  const highlight = body.mode === "highlight";
+  const hint = highlight
+    ? (body.subject === "chinese" ? "这是一页语文课本，只提取荧光笔划出的内容。" : "这是一页英语课本，只提取荧光笔划出的内容。")
+    : (body.subject === "chinese" ? "这是一张语文词表。" : "这是一张英语词表。");
+  const content = [{ type: "text", text: (highlight ? HIGHLIGHT_PARSE_PROMPT : VOCAB_PARSE_PROMPT) + "\n\n" + hint }];
   content.push({ type: "image_url", image_url: { url: "data:image/jpeg;base64," + body.image } });
   return callJSON(visionConf(), [{ role: "user", content }], 8192, 0.1);
 }
@@ -3542,7 +3593,7 @@ window.addEventListener("hashchange", () => showView(location.hash.slice(1) || "
 let _parsedGroups = [];
 let _editingLibId = ""; // 非空 = 预览卡正在编辑某个已有词库，保存时按 id 覆盖
 let _libNameTouched = false; // 名字被手动改过 → 换学科/年级就别再自动改它
-const pasteState = { subject: "english", zhStyle: "words" };
+const pasteState = { subject: "english", zhStyle: "words", vocabMode: "all" };
 
 // ---- 默认名称（2026-10-22 用户要求）----
 // 词库：英语五年级上 / 语文五年级上
@@ -3593,6 +3644,20 @@ function syncPasteUI() {
     box.placeholder = "第1课\napple 苹果\nbanana 香蕉\n\n第2课\ncat 猫\ndog 狗";
   }
 }
+// 拍照识别的「识别内容」：整页词表 / 荧光笔重点（只提取荧光笔划出的词、短语、整句）
+function syncVocabModeUI() {
+  const hi = pasteState.vocabMode === "highlight";
+  document.getElementById("vocabModeHint").innerHTML = hi
+    ? "只提取老师用<b>荧光笔</b>划出来的<b>单词 / 短语 / 整句</b>（铅笔下划线、圈画、批注都不算）。整句会配中文意思，听写时按整句默写。"
+    : "像单词表那样整页逐行识别成词对，不挑重点。";
+  document.getElementById("btnVocabPhoto").textContent = hi ? "拍照 / 选图提取荧光笔重点" : "拍照 / 选图识别词表";
+}
+document.getElementById("vocabMode").addEventListener("click", e => {
+  const b = e.target.closest("button[data-vmode]"); if (!b) return;
+  pasteState.vocabMode = b.dataset.vmode;
+  e.currentTarget.querySelectorAll(".chip").forEach(c => c.classList.toggle("on", c === b));
+  syncVocabModeUI();
+});
 document.getElementById("pasteSubject").addEventListener("click", e => {
   const b = e.target.closest("button[data-subject]"); if (!b) return;
   pasteState.subject = b.dataset.subject;
@@ -3634,7 +3699,7 @@ document.getElementById("vocabPhoto").onchange = async (e) => {
   try {
     const dataUrl = await fileToCompressedDataURL(file, 1600, 0.7);
     status.innerHTML = "<img class='thumb' src='" + dataUrl + "'><div class='muted'>AI 识别中…</div>";
-    const res = await apiPost("/parseVocab", { image: stripPrefix(dataUrl), subject: pasteState.subject });
+    const res = await apiPost("/parseVocab", { image: stripPrefix(dataUrl), subject: pasteState.subject, mode: pasteState.vocabMode });
     const append = document.getElementById("vocabAppend").checked;
     exitEditMode();
     applyParsedVocab(res, append);
@@ -7083,6 +7148,7 @@ document.getElementById("btnWipe").onclick = () => {
 standardizeTtsVoices();   // 旧版存过的方言音色 / 自定义音色 → 恢复成标准普通话 + 标准美音
 function renderAll() {
   renderLibraries();
+  syncVocabModeUI();
   renderDictateSetup();
   renderSchoolDictate();   // 学校听写错词：年级/科目/课次跟着词库变（没展开时直接 return）
   renderReciteLibraries();
