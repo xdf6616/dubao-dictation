@@ -2599,7 +2599,9 @@ const EXTRACT_SYSTEM_PROMPT = `你是一位题目整理助手，正在把一张�
    - 数学计算题：region 只框那道印刷的算式/题干（例如只框 "99×1.6" 那一行），不要往下框孩子的解答过程；同一个大题里有多道小题时（如递等式计算、直接写出得数），每小题单独给一个 region
    - 填空 / 选择 / 判断：框到印刷的题干、括号、横线、选项为止，孩子填进去的字不扩大框
    - 几何图、统计图、线段图、作图题的印刷图形是题目内容，必须框进来；图形与题干分开时取覆盖两者的框，但仍不要把手写答案框进去
-   - 宁可框紧一点、贴紧印刷内容，也不要放大把答题区框进来；没有把握也给出最佳估计（宁可略紧不要略松）
+   - 一个 region 只能框**这一道题自己**：绝不能把下面一题、下一大题的标题（如「二、竖式计算」「三、递等式计算」）、题号分段标题或旁边另一列的题框进来
+   - 一行就能写完的题（如「13.6×8÷13.6×8=」「(0.2)²=」这类直接写出得数、竖式计算的一小题），region 的高度只能等于这一行字本身的高度（大约是整页高度的 2%~3%），y2 不能越过这一行的下沿
+   - 宁可框紧一点、贴紧印刷内容，也不要放大把答题区或下一题框进来；没有把握也给出最佳估计（宁可略紧不要略松）
 7. 含图形 / 表格 / 图示 / 需要画图的题，把 has_figure 设为 true；纯文字题设为 false
 8. 数学公式**一律用纯文本，不要输出 LaTeX 源码**（不要 $...$、\\frac{}{}、\\sqrt{}、^{} 等）。分数写 3/4 或 2又1/4，平方写 x²，根号写 √9，乘除写 × ÷。question / childAnswer / correctAnswer / analysis 都遵守
 
@@ -4504,7 +4506,11 @@ let _gradeCalib = { dx: 0, pad: 0.02 };
 function calibGradeRegion(r, hasFigure) {
   const n = normRegion(r);
   if (!n) return null;
-  const p = _gradeCalib.pad + (hasFigure ? 0.015 : 0);
+  const h = n[3] - n[1];
+  // 外扩量不能超过框自身高度的一定比例：以前一律加整页的 2%，对一行算式这种很矮的框，
+  // 上下各加 2% 相当于把上下好几行都框进来（错位就是这么来的）
+  const want = _gradeCalib.pad + (hasFigure ? 0.015 : 0);
+  const p = Math.min(want, Math.max(h * 0.15, 0.003));
   const ex1 = Math.max(0, n[0] - p), ex2 = Math.min(1, n[2] + p);
   const w = ex2 - ex1;
   const x1 = Math.max(0, Math.min(1 - w, ex1 + _gradeCalib.dx));
@@ -4869,7 +4875,8 @@ async function renderCollectPicker(res, out, dataUrl, cropBox) {
   }
   // 记住 AI 原始框位：校准滑块只从原值重算，反复拖动不会累积偏移
   items.forEach(it => {
-    it._rawRegion = normRegion(it.region);
+    it._aiRegion = normRegion(it.region);
+    it._rawRegion = it._aiRegion;
     it.region = calibGradeRegion(it._rawRegion, it.hasFigure);
   });
   const st = _collectPick = {
@@ -4884,6 +4891,13 @@ async function renderCollectPicker(res, out, dataUrl, cropBox) {
     return;
   }
   if (_collectPick !== st) return;   // 等加载时用户又传了别的图，别把旧结果画回去
+  // AI 给的框常把下一两行、甚至下一大题的标题也框进来；短题按文字行投影收回到这一行
+  items.forEach(it => {
+    if (!it._aiRegion) return;
+    const refined = refineCollectRegion(st.img, it, it._aiRegion);
+    it._rawRegion = refined || it._aiRegion;
+    it.region = calibGradeRegion(it._rawRegion, it.hasFigure);
+  });
   const noReg = items.filter(it => !it.region).length;
   const cards = items.map((it, i) => {
     if (!it.region) return "";
@@ -5050,6 +5064,91 @@ function cropRegionToCanvas(img, region, maxSide) {
 }
 function cropRegionToDataURL(img, region, maxSide) {
   return cropRegionToCanvas(img, region, maxSide).toDataURL("image/jpeg", 0.9);
+}
+/** 估算一段文字的视觉宽度（以字号为 1 个单位）：汉字/全角 1，英文数字约 0.5~0.6 */
+function textVisualUnits(s) {
+  let u = 0;
+  for (const ch of String(s || "")) {
+    const c = ch.codePointAt(0);
+    if (c === 32 || ch === "　") u += 0.3;
+    else if (c > 0x2e80) u += 1;
+    else if (/[0-9A-Z]/.test(ch)) u += 0.58;
+    else if (/[a-z]/.test(ch)) u += 0.48;
+    else if (/[()[\]{}²³.,:;'`!|]/.test(ch)) u += 0.32;
+    else u += 0.6;
+  }
+  return u;
+}
+/** 把 AI 给的一道题的 region 按图片里的文字行收窄：
+ *  AI 对「一行就写完的短题」（直接写出得数、竖式计算的一小题等）经常把下面一两行、
+ *  甚至下一大题的标题也框进去；这里用水平墨迹投影找出框内的文字行，
+ *  短题只保留第一行，长题 / 含图形的题保持原框不动。 */
+function refineCollectRegion(img, it, r) {
+  try {
+    if (!img || !r) return r;
+    const rawQ = String((it && it.question) || "");
+    const q = rawQ.replace(/\s+/g, " ").trim();
+    if (!q || /[\r\n]/.test(rawQ) || (it && it.hasFigure)) return r;
+    const W = img.naturalWidth || img.width, H = img.naturalHeight || img.height;
+    if (!W || !H) return r;
+    const sx = Math.max(0, Math.round(r[0] * W));
+    const ex = Math.min(W, Math.round(r[2] * W));
+    const sy = Math.max(0, Math.round(r[1] * H));
+    const ey = Math.min(H, Math.round(r[3] * H));
+    const w = ex - sx, h = ey - sy;
+    if (w < 8 || h < 8) return r;
+    const c = document.createElement("canvas");
+    c.width = w; c.height = h;
+    const g = c.getContext("2d", { willReadFrequently: true });
+    if (!g) return r;
+    g.drawImage(img, sx, sy, w, h, 0, 0, w, h);
+    let data;
+    try { data = g.getImageData(0, 0, w, h).data; } catch (_) { return r; }
+    const counts = new Uint32Array(h);
+    for (let y = 0; y < h; y++) {
+      let n = 0, p = y * w * 4;
+      for (let x = 0; x < w; x++, p += 4) {
+        const a = data[p + 3];
+        if (a < 40) continue;
+        const lum = (data[p] * 299 + data[p + 1] * 587 + data[p + 2] * 114) / 1000;
+        if (lum < 118) n++;
+      }
+      counts[y] = n;
+    }
+    const th = Math.max(4, Math.round(w * 0.008));
+    const bands = [];
+    let top = -1;
+    for (let y = 0; y <= h; y++) {
+      const ink = y < h && counts[y] >= th;
+      if (ink) { if (top < 0) top = y; }
+      else if (top >= 0) {
+        // 允许 2px 的字内小空隙：先并入同一行
+        let y2 = y - 1;
+        let gap = 0;
+        while (y2 + 1 < h && counts[y2 + 1] < th && gap < 2) { y2++; gap++; }
+        bands.push({ top, bottom: y2 });
+        y = y2 + 1; top = -1;
+      }
+    }
+    const minBandH = Math.max(4, Math.round(H * 0.004));
+    const real = bands.filter(b => b.bottom - b.top + 1 >= minBandH);
+    if (real.length < 2) return r;              // 框里本来就一行，不用改
+    const first = real[0];
+    const bh = first.bottom - first.top + 1;
+    // 这一行最多能放多少个「字」：框宽 ÷ 行高；题干估算宽度明显放得下，才认定是一行题
+    const lineUnits = Math.max(1, w / bh);
+    if (textVisualUnits(q) > lineUnits * 0.9) return r;
+    const nextTop = real[1] ? real[1].top : h;
+    const gapBelow = Math.max(0, nextTop - (first.bottom + 1));
+    const padB = Math.min(Math.round(bh * 0.12), Math.round(gapBelow * 0.4));
+    let y1 = r[1], y2 = r[3];
+    const bandTop = (sy + first.top) / H;
+    if (Math.abs(bandTop - r[1]) * H <= bh * 1.2) y1 = bandTop;
+    const cutBottom = (sy + first.bottom + 1 + padB) / H;
+    if (cutBottom < y2) y2 = cutBottom;
+    if (y2 - y1 < 0.004) return r;
+    return [r[0], Math.max(0, y1), r[2], Math.min(1, y2)];
+  } catch (_) { return r; }
 }
 /** 把任意图片（dataURL）缩到 maxSide 内并转成白底 JPEG，控制存档体积 */
 async function shrinkImageDataURL(url, maxSide) {
