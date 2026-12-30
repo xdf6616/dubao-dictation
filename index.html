@@ -231,24 +231,27 @@
   #schoolDictatePanel .pickbox .chip small { font-size: 13px; }
   #schoolDictatePanel .mini { font-size: 14px; padding: 7px 12px; }
   #schoolDictatePanel .pill { font-size: 13px; padding: 3px 9px; }
-  /* 只收集错题（自动分题）：整页图上叠出每道题的框，框右侧点 + 选中 */
-  .qp-stage { position: relative; display: block; width: 100%; line-height: 0; user-select: none; -webkit-user-select: none; }
-  .qp-stage > img { display: block; width: 100%; border-radius: 10px; border: 1px solid var(--line); }
-  .qp-box {
-    position: absolute; box-sizing: border-box; border: 2px dashed rgba(37, 99, 235, .55);
-    background: rgba(37, 99, 235, .05); border-radius: 4px; cursor: pointer;
+  /* 只收集错题（自动分题）：每道题一张缩略卡片，点卡片选中（+ → ✓）——不再在整页上叠一堆框 */
+  .qp-grid { columns: 2; column-gap: 8px; margin-top: 10px; }
+  @media (min-width: 560px) { .qp-grid { columns: 3; } }
+  .qp-card {
+    position: relative; display: block; width: 100%; margin: 0 0 8px; padding: 5px;
+    border: 2px solid var(--line); border-radius: 9px; background: #f3f4f6;
+    break-inside: avoid; -webkit-column-break-inside: avoid;
+    cursor: pointer; text-align: left; font-family: inherit; box-sizing: border-box; line-height: normal;
   }
-  .qp-box.on { border-style: solid; border-color: var(--blue); background: rgba(37, 99, 235, .13); z-index: 2; }
-  .qp-box.saved { border-style: solid; border-color: var(--ok); background: rgba(22, 163, 74, .10); cursor: default; }
-  .qp-plus {
-    position: absolute; right: 3px; top: 50%; transform: translateY(-50%);
-    width: 28px; height: 28px; padding: 0; border-radius: 50%; border: 2px solid #fff;
-    background: var(--blue); color: #fff; font-size: 20px; font-weight: 700; line-height: 1;
+  .qp-card img { display: block; width: 100%; height: auto; border-radius: 5px; background: #fff; }
+  .qp-card .qp-plus {
+    position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
+    width: 32px; height: 32px; border-radius: 50%; border: 2px solid #fff;
+    background: var(--blue); color: #fff; font-size: 21px; font-weight: 700; line-height: 1;
     display: flex; align-items: center; justify-content: center;
-    box-shadow: 0 1px 5px rgba(0, 0, 0, .28); cursor: pointer; font-family: inherit;
+    box-shadow: 0 1px 5px rgba(0, 0, 0, .28); pointer-events: none;
   }
-  .qp-box.on .qp-plus { background: var(--ok); }
-  .qp-box.saved .qp-plus { background: var(--ok); opacity: .85; }
+  .qp-card.on { border-color: var(--blue); background: #eff6ff; }
+  .qp-card.on .qp-plus { background: var(--ok); }
+  .qp-card.saved { border-color: var(--ok); background: #f0fdf4; cursor: default; }
+  .qp-card.saved .qp-plus { background: var(--ok); opacity: .9; }
   .qp-check { display: flex; align-items: center; gap: 8px; font-size: 14px; margin-top: 10px; }
   .qp-check input { width: 20px; height: 20px; }
   .qp-calib { border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; margin-top: 10px; }
@@ -539,7 +542,7 @@
 
     <div class="card">
       <h2>只收集错题</h2>
-      <p class="muted">拍 / 选一张卷子或作业，AI 自动把整页每道题分别框出来；点题目上的 <b>+</b> 选中要收的错题，再点「保存到错题本」。每道题单独存成一张图片，可选自动去掉手写笔迹只留印刷体。</p>
+      <p class="muted">拍 / 选一张卷子或作业，AI 自动把整页每道题分别裁成小卡片；点卡片上的 <b>+</b> 选中要收的错题，再点「保存到错题本」。每道题单独存成一张图片，可选自动去掉手写笔迹只留印刷体。</p>
       <input type="file" accept="image/*" id="collectPhoto" style="display:none">
       <button class="btn blue big" id="btnCollectPhoto">拍照 / 选图 → 自动分出每道题</button>
       <div id="collectCropper" style="margin-top:10px"></div>
@@ -2590,13 +2593,19 @@ const EXTRACT_SYSTEM_PROMPT = `你是一位题目整理助手，正在把一张�
 3. 孩子写的答案（childAnswer）：孩子在横线上填的、题旁写的、括号里写的、划掉重写的，全部照原样识别放进这里（保留拼写错误，不要帮他改对）；没有手写就留空字符串
 4. 简要解析（analysis）：这道题考什么、易错点在哪（没把握可写短一点）
 5. 知识点标签（knowledge_tags）：1-3 个
-6. 题目位置（region）：这道题在整张图片中的位置，用 [x1,y1,x2,y2] 表示，四个数都是 0~1 的相对坐标（左上角为原点，x 向右、y 向下）。必须框住**题干 + 图形/表格/竖式 + 孩子写的答案**；数学的几何图、统计图、线段图、作图题的手绘图尤其不能漏，图形与题目分开时取能同时覆盖两者的最大框。没有把握也给出最佳估计
+6. 题目位置（region）：这道题**印刷题目本身**在整张图片中的位置，用 [x1,y1,x2,y2] 表示，四个数都是 0~1 的相对坐标（左上角为原点，x 向右、y 向下）。
+   - 只框**印刷的题干、选项、印刷图形/表格**；**绝不能把孩子手写的答案、解答过程、竖式草稿框进去**——手写部分保存错题时会被擦掉，框进去只会让错题图又大又脏
+   - 题干下面留给孩子作答的大片空白不要框；y2（下边缘）紧贴印刷题目的最后一行，或印刷图形/表格的底部
+   - 数学计算题：region 只框那道印刷的算式/题干（例如只框 "99×1.6" 那一行），不要往下框孩子的解答过程；同一个大题里有多道小题时（如递等式计算、直接写出得数），每小题单独给一个 region
+   - 填空 / 选择 / 判断：框到印刷的题干、括号、横线、选项为止，孩子填进去的字不扩大框
+   - 几何图、统计图、线段图、作图题的印刷图形是题目内容，必须框进来；图形与题干分开时取覆盖两者的框，但仍不要把手写答案框进去
+   - 宁可框紧一点、贴紧印刷内容，也不要放大把答题区框进来；没有把握也给出最佳估计（宁可略紧不要略松）
 7. 含图形 / 表格 / 图示 / 需要画图的题，把 has_figure 设为 true；纯文字题设为 false
 8. 数学公式**一律用纯文本，不要输出 LaTeX 源码**（不要 $...$、\\frac{}{}、\\sqrt{}、^{} 等）。分数写 3/4 或 2又1/4，平方写 x²，根号写 √9，乘除写 × ÷。question / childAnswer / correctAnswer / analysis 都遵守
 
 【题目框位 region 的坐标基准】
 - region 是相对**整张图片宽度和高度**的 0~1 比例，不是像素，也不是相对某一行文字
-- x1 必须包含题号、尽量靠左；x2 要覆盖到该题末尾和孩子的作答；宁可框宽一点、上下多留一点，也不要只框住中间几个字
+- x1 必须包含题号、尽量靠左；x2 最多覆盖到该题印刷内容的末尾（不要为了包含孩子作答而往右扩）；y2 紧贴印刷内容最后一行（有印刷图形就到图形底部）；宁可框紧一点，也不要大框住答题区
 
 【多个小题共用的大题要求】
 - 很多题目是这样：上面一行是这道大题的规则（如「选出下列每组单词中划线部分发音不同的一项」「判断下列句子正误，对的打 √，错的打 ×」「按要求改写句子」），下面跟着（1）（2）（3）等若干小题。孩子可能只错了其中几道小题，也要把规则带上
@@ -2623,6 +2632,7 @@ const EXTRACT_SYSTEM_PROMPT = `你是一位题目整理助手，正在把一张�
 - 记住检查有没有「多个小题共用的大题要求」：有就放进 groups，并在对应小题里填 group_id
 - 记住检查是不是阅读题：有阅读短文就必须放进 passages，并在对应小题里填 passage_id（只收集 1 道小题也要带文章）
 - 再强调一遍：question 里不能出现孩子手写的答案。例如印刷题干是 "Don't forget to do eye exercises. (同义句转换) ______ ______ to do eye exercises."，横线上孩子写了 "Never forget"，则 question 写 "Don't forget to do eye exercises. (同义句转换) ______ ______ to do eye exercises."，childAnswer 写 "Never forget"（题旁如果还写了别的，也一并写进 childAnswer）
+- region 也不要按孩子的作答区来框：只框印刷题干 / 选项 / 印刷图形，下边缘到印刷内容的最后一行就停；孩子写满一整片解答的计算题（递等式、竖式、列式计算），region 只框印刷的那一行题目
 
 非常重要：只输出原始 JSON 对象，不要 markdown 代码块、不要任何额外文字。直接以 { 开头：
 {"grade":"五年级","subject":"数学","groups":[{"id":"g1","text":"大题规则原文，没有就空数组"}],"passages":[],"items":[{"question_id":1,"question":"题目原文","childAnswer":"孩子写的答案","correctAnswer":"标准答案","analysis":"简要解析","knowledge_tags":["知识点1"],"region":[0.05,0.12,0.95,0.30],"passage_id":"","group_id":"","has_figure":true}]}`;
@@ -4818,7 +4828,7 @@ async function runCollectAuto(dataUrl, out, cropBox) {
     let res = await apiPost("/grade", { image: stripPrefix(dataUrl), mode: "collect", contextImage: "" });
     if (res && res.error) throw new Error(res.error);
     clearInterval(tick);
-    renderCollectPicker(res, out, dataUrl, cropBox);
+    await renderCollectPicker(res, out, dataUrl, cropBox);
   } catch (err) {
     clearInterval(tick);
     out.innerHTML = "<div class='muted' style='color:var(--bad);line-height:1.65'>识别失败：" + esc(err.message) + "</div>" +
@@ -4831,9 +4841,6 @@ async function runCollectAuto(dataUrl, out, cropBox) {
   }
 }
 
-function pickRegionStyle(r) {
-  return "left:" + (r[0] * 100) + "%;top:" + (r[1] * 100) + "%;width:" + ((r[2] - r[0]) * 100) + "%;height:" + ((r[3] - r[1]) * 100) + "%";
-}
 function cleanHwPref() {
   const s = read().settings || {};
   return s.cleanHandwriting !== false;   // 默认开
@@ -4844,7 +4851,14 @@ function setCleanHwPref(on) {
   save(st);
 }
 
-function renderCollectPicker(res, out, dataUrl, cropBox) {
+/** 取第 i 题的缩略图（640 以内 JPEG），失败返回空串 */
+function collectThumb(it) {
+  const st = _collectPick;
+  if (!st || !st.img || !it || !it.region) return "";
+  try { return cropRegionToCanvas(st.img, it.region, 640).toDataURL("image/jpeg", 0.82); } catch (_) { return ""; }
+}
+
+async function renderCollectPicker(res, out, dataUrl, cropBox) {
   const items = (res && res.items) || [];
   if (!items.length) {
     out.innerHTML = "<div class='muted'>没有从这张图里分出题目。可以换一张更清楚、拍全整页的照片，或改用手动框选。</div>" +
@@ -4859,22 +4873,42 @@ function renderCollectPicker(res, out, dataUrl, cropBox) {
     it.region = calibGradeRegion(it._rawRegion, it.hasFigure);
   });
   const st = _collectPick = {
-    items, res, dataUrl, out, picked: new Set(), saved: new Set(), saving: false,
+    items, res, dataUrl, out, cropBox, picked: new Set(), saved: new Set(), saving: false,
     cleanCache: new Map(), img: null
   };
+  out.innerHTML = "<div class='muted'>正在生成题目预览…</div>";
+  try {
+    st.img = await loadImageDataURL(dataUrl);
+  } catch (e) {
+    out.innerHTML = "<div class='muted' style='color:var(--bad)'>原图读取失败：" + esc((e && e.message) || e) + "</div>";
+    return;
+  }
+  if (_collectPick !== st) return;   // 等加载时用户又传了别的图，别把旧结果画回去
   const noReg = items.filter(it => !it.region).length;
+  const cards = items.map((it, i) => {
+    if (!it.region) return "";
+    const thumb = collectThumb(it);
+    if (!thumb) return "";
+    return "<button type='button' class='qp-card' data-qi='" + i + "' aria-pressed='false' aria-label='第 " + (i + 1) + " 题，点击选中'>" +
+      "<img src='" + thumb + "' alt=''>" +
+      "<span class='qp-plus' aria-hidden='true'>+</span></button>";
+  }).join("");
+  if (!cards) {
+    out.innerHTML = "<div class='muted'>识别到了 " + items.length + " 道题，但都没给出位置。改用手动框选试试。</div>" +
+      "<button class='btn ghost mini' id='btnCollectManual' style='margin-top:8px'>改用手动框选错题</button>";
+    const mb = out.querySelector("#btnCollectManual");
+    if (mb) mb.onclick = () => { out.innerHTML = ""; openCollectCropper(dataUrl, cropBox || document.getElementById("collectCropper"), out); };
+    return;
+  }
   out.innerHTML =
-    "<div class='row between'><span class='pill' id='qpCount'>识别到 " + items.length + " 题</span>" +
-      "<button class='btn ghost mini' id='qpViewFull'>查看整页原图</button></div>" +
-    "<p class='muted' style='margin:8px 0 0'>点题目上的 <b>+</b> 选中要收的错题（可多选），再点下面「保存到错题本」。每道题单独裁成一张图片；没点的题不会收。</p>" +
-    "<div class='qp-stage' id='qpStage' style='margin-top:8px'>" +
-      "<img src='" + dataUrl + "' id='qpImg' alt='待分题的试卷照片'>" +
-      items.map((it, i) => it.region
-        ? "<div class='qp-box' data-qi='" + i + "' style='" + pickRegionStyle(it.region) + "'>" +
-            "<button type='button' class='qp-plus' data-qi='" + i + "' aria-label='选中这道题'>+</button></div>"
-        : "").join("") +
-    "</div>" +
-    (noReg ? "<p class='muted' style='margin:6px 0 0'>有 " + noReg + " 道题 AI 没给出位置，这里点不了；可以改用手动框选收它们。</p>" : "") +
+    "<div class='row between' style='gap:6px;flex-wrap:wrap'><span class='pill' id='qpCount'>识别到 0 题</span>" +
+      "<span class='row' style='gap:6px'>" +
+        "<button type='button' class='btn ghost mini' id='qpAll'>全选</button>" +
+        "<button type='button' class='btn ghost mini' id='qpViewFull'>查看整页原图</button>" +
+      "</span></div>" +
+    "<p class='muted' style='margin:8px 0 0'>已自动框选题目，点题目卡片即可多选（选中的会单独裁成一张图片）；再点下面「保存到错题本」。</p>" +
+    "<div class='qp-grid' id='qpGrid'>" + cards + "</div>" +
+    (noReg ? "<p class='muted' style='margin:6px 0 0'>有 " + noReg + " 道题 AI 没给出位置，这里没有卡片；可以改用手动框选收它们。</p>" : "") +
     "<label class='qp-check'><input type='checkbox' id='qpClean'" + (cleanHwPref() ? " checked" : "") + "> 保存前去手写（只留印刷体）</label>" +
     "<p class='muted' style='margin:4px 0 0'>打开后每道题会用 AI 修一次图（约几秒一张），去掉铅笔 / 钢笔字、涂改和批改痕迹；失败会自动改用原图保存。</p>" +
     "<div class='row' style='gap:8px;margin-top:10px'>" +
@@ -4891,11 +4925,11 @@ function renderCollectPicker(res, out, dataUrl, cropBox) {
     "<button class='btn primary big' id='qpSave' style='margin-top:12px' disabled>保存到错题本（0）</button>" +
     "<div class='muted' id='qpMsg' style='margin-top:8px'></div>";
 
-  const stage = out.querySelector("#qpStage");
-  stage.querySelectorAll(".qp-box").forEach(box => {
-    box.onclick = (ev) => { ev.preventDefault(); togglePickBox(+box.dataset.qi); };
+  out.querySelectorAll(".qp-card").forEach(card => {
+    card.onclick = (ev) => { ev.preventDefault(); togglePickBox(+card.dataset.qi); };
   });
   out.querySelector("#qpViewFull").onclick = () => openImageViewer(dataUrl);
+  out.querySelector("#qpAll").onclick = toggleAllPick;
   const cleanEl = out.querySelector("#qpClean");
   cleanEl.onchange = () => { setCleanHwPref(cleanEl.checked); st.cleanCache.clear(); };
   out.querySelector("#qpPreviewClean").onclick = previewPickClean;
@@ -4912,8 +4946,12 @@ function renderCollectPicker(res, out, dataUrl, cropBox) {
     st.items.forEach((it, i) => {
       if (!it._rawRegion) return;
       it.region = calibGradeRegion(it._rawRegion, it.hasFigure);
-      const el = stage.querySelector(".qp-box[data-qi='" + i + "']");
-      if (el) el.setAttribute("style", pickRegionStyle(it.region));
+      const card = out.querySelector(".qp-card[data-qi='" + i + "']");
+      if (card) {
+        const im = card.querySelector("img");
+        const thumb = collectThumb(it);
+        if (im && thumb) im.src = thumb;
+      }
     });
     st.cleanCache.clear();   // 框位变了，之前修好的图不能再用
   };
@@ -4934,23 +4972,43 @@ function togglePickBox(i) {
   paintPickBox(i);
   syncPickUi();
 }
+function toggleAllPick() {
+  const st = _collectPick;
+  if (!st || st.saving) return;
+  const idxs = st.items.map((it, i) => (it.region && !st.saved.has(i)) ? i : -1).filter(i => i >= 0);
+  const allOn = idxs.length && idxs.every(i => st.picked.has(i));
+  idxs.forEach(i => { if (allOn) st.picked.delete(i); else st.picked.add(i); });
+  idxs.forEach(paintPickBox);
+  syncPickUi();
+}
 function paintPickBox(i) {
   const st = _collectPick;
   if (!st) return;
-  const el = st.out.querySelector(".qp-box[data-qi='" + i + "']");
+  const el = st.out.querySelector(".qp-card[data-qi='" + i + "']");
   if (!el) return;
   const on = st.picked.has(i), saved = st.saved.has(i);
   el.classList.toggle("on", on && !saved);
   el.classList.toggle("saved", saved);
-  const plus = el.querySelector(".qp-plus");
-  if (plus) plus.textContent = (saved || on) ? "✓" : "+";
+  el.setAttribute("aria-pressed", on ? "true" : "false");
+  const mark = el.querySelector(".qp-plus");
+  if (mark) mark.textContent = (saved || on) ? "✓" : "+";
 }
 function syncPickUi() {
   const st = _collectPick;
   if (!st) return;
   const pending = [...st.picked].filter(i => !st.saved.has(i));
   const countEl = st.out.querySelector("#qpCount");
-  if (countEl) countEl.textContent = "识别到 " + st.items.length + " 题" + (pending.length ? " · 已选 " + pending.length + " 题" : "");
+  if (countEl) {
+    const n = st.out.querySelectorAll(".qp-card").length;
+    countEl.textContent = "识别到 " + n + " 题" + (pending.length ? " · 已选 " + pending.length + " 题" : "");
+  }
+  const allBtn = st.out.querySelector("#qpAll");
+  if (allBtn) {
+    const idxs = st.items.map((it, i) => (it.region && !st.saved.has(i)) ? i : -1).filter(i => i >= 0);
+    const allOn = idxs.length && idxs.every(i => st.picked.has(i));
+    allBtn.textContent = allOn ? "取消全选" : "全选";
+    allBtn.disabled = !idxs.length || st.saving;
+  }
   const saveBtn = st.out.querySelector("#qpSave");
   if (!saveBtn) return;
   if (st.saving) { saveBtn.disabled = true; return; }
@@ -5006,21 +5064,97 @@ async function shrinkImageDataURL(url, maxSide) {
   return c.toDataURL("image/jpeg", 0.9);
 }
 
+/** 扫描画布：返回「有墨迹」区域的外接框（跳过白边 / 纸面阴影），没找到返回 null */
+function contentBounds(canvas) {
+  const w = canvas.width, h = canvas.height;
+  if (!w || !h) return null;
+  let data;
+  try { data = canvas.getContext("2d").getImageData(0, 0, w, h).data; } catch (_) { return null; }
+  const rows = new Uint32Array(h), cols = new Uint32Array(w);
+  for (let y = 0; y < h; y++) {
+    let p = y * w * 4;
+    for (let x = 0; x < w; x++, p += 4) {
+      if (data[p + 3] < 40) continue;
+      const r = data[p], g = data[p + 1], b = data[p + 2];
+      const lum = (r * 299 + g * 587 + b * 114) / 1000;
+      const sat = Math.max(r, g, b) - Math.min(r, g, b);
+      if (lum < 185 || sat > 70) { rows[y]++; cols[x]++; }
+    }
+  }
+  let top = -1, bottom = -1, left = -1, right = -1;
+  for (let y = 0; y < h; y++) if (rows[y] >= 2) { if (top < 0) top = y; bottom = y; }
+  for (let x = 0; x < w; x++) if (cols[x] >= 2) { if (left < 0) left = x; right = x; }
+  if (top < 0 || left < 0) return null;
+  return { left, top, right, bottom };
+}
+/** 裁掉四周白边（只留印刷内容 + 一点留白），让错题图紧贴题目、不再有一大片空白 */
+function trimCanvasToContent(canvas, padPct) {
+  const b = contentBounds(canvas);
+  if (!b) return canvas;
+  const w = canvas.width, h = canvas.height;
+  const cw = b.right - b.left + 1, ch = b.bottom - b.top + 1;
+  if (cw < 12 || ch < 8) return canvas;   // 只剩零星噪点，别裁
+  const pad = Math.max(10, Math.round(Math.max(cw, ch) * (padPct == null ? 0.035 : padPct)));
+  const sx = Math.max(0, b.left - pad), sy = Math.max(0, b.top - pad);
+  const ex = Math.min(w, b.right + 1 + pad), ey = Math.min(h, b.bottom + 1 + pad);
+  if (sx === 0 && sy === 0 && ex === w && ey === h) return canvas;
+  const out = document.createElement("canvas");
+  out.width = ex - sx; out.height = ey - sy;
+  const g = out.getContext("2d");
+  g.fillStyle = "#fff"; g.fillRect(0, 0, out.width, out.height);
+  g.drawImage(canvas, sx, sy, out.width, out.height, 0, 0, out.width, out.height);
+  return out;
+}
+/** 送去 AI 擦手写前：用白边把太扁 / 太窄的图补到长宽比 ≤ 3.2:1（图像编辑模型不接受极端比例），并规范尺寸 */
+function padCanvasForEdit(src) {
+  const R = 3.2;
+  let w = src.width, h = src.height;
+  if (!w || !h) return src;
+  if (w / h > R) h = Math.round(w / R);
+  else if (h / w > R) w = Math.round(h * R);
+  const scale = Math.max(0.4, Math.min(3.2, 1200 / Math.max(w, h)));
+  const cw = Math.max(1, Math.round(w * scale)), ch = Math.max(1, Math.round(h * scale));
+  const out = document.createElement("canvas");
+  out.width = cw; out.height = ch;
+  const g = out.getContext("2d");
+  g.fillStyle = "#fff"; g.fillRect(0, 0, cw, ch);
+  const dw = Math.max(1, Math.round(src.width * scale)), dh = Math.max(1, Math.round(src.height * scale));
+  g.drawImage(src, Math.round((cw - dw) / 2), Math.round((ch - dh) / 2), dw, dh);
+  return out;
+}
+/** 任意图片 → 限尺寸 → 白底 → 裁白边 → JPEG */
+function trimmedDataURLFromImage(img, maxSide) {
+  const W = img.naturalWidth || img.width, H = img.naturalHeight || img.height;
+  const s = Math.min(1, (maxSide || 1400) / Math.max(W, H));
+  const c = document.createElement("canvas");
+  c.width = Math.max(1, Math.round(W * s)); c.height = Math.max(1, Math.round(H * s));
+  const g = c.getContext("2d");
+  g.fillStyle = "#fff"; g.fillRect(0, 0, c.width, c.height);
+  g.drawImage(img, 0, 0, c.width, c.height);
+  return trimCanvasToContent(c).toDataURL("image/jpeg", 0.9);
+}
+function trimmedDataURLFromCanvas(canvas) {
+  return trimCanvasToContent(canvas).toDataURL("image/jpeg", 0.9);
+}
+
 // 百炼「千问-图像编辑」：同步接口，和云端朗读同一个域名；Key 与看图共用 visionKey
 const IMAGE_EDIT_ENDPOINT = "https://dashscope.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation";
 // 首选经济款；模型下线 / 没开通时自动换下一个试
 const CLEAN_HW_MODELS = ["qwen-image-2.1-turbo", "qwen-image-3.0", "qwen-image-edit-plus"];
-const CLEAN_HW_PROMPT = "这是一道从作业或试卷上裁下来的题目照片。请把图上所有手写的痕迹全部去掉：" +
-  "孩子用铅笔、钢笔、圆珠笔写的答案、草稿、计算、划线、圈画、涂改、擦痕、打勾打叉、红色批改笔迹，全部清除干净；" +
-  "被填过的横线、括号、空格恢复成空白；被写脏的纸面恢复成干净的白色。\n" +
-  "必须原样保留原有的印刷体内容：题号、题目文字、标点、符号、数学公式、选项、印刷的下划线、图形、表格、图片，一个都不要增删或改写；" +
-  "不要改变字体、字号、排版和构图，只去掉手写部分。输出处理后的图片。";
+const CLEAN_HW_PROMPT = "这是一道从作业或试卷上裁下来的题目图片。请把图上所有手写痕迹彻底擦除：" +
+  "孩子用铅笔、钢笔、圆珠笔写的答案、草稿、计算过程、竖式、划线、圈画、涂改、擦痕、打勾打叉，以及老师用红笔写的批改、分数、勾叉，全部去掉；" +
+  "被填过的横线、括号、空格恢复成空白；纸面恢复成干净的纯白色。\n" +
+  "必须逐字原样保留印刷体内容：题号、题干文字、标点、符号、算式、数字、选项、印刷的下划线、图形、表格、图片——" +
+  "一个字符都不能增删、改写或挪位置；不要改变字体、字号、排版、比例和构图，不要放大或缩小内容。\n" +
+  "这是一次擦除操作，不是重画：除被擦掉的手写笔迹外，其余像素尽量保持原样。输出处理后的图片。";
 const CLEAN_HW_NEG = "手写字, 手写答案, 铅笔字, 钢笔字, 涂改, 涂鸦, 多余符号, 错乱文字, 变形, 模糊, 水印";
 
 function editImageRequest(model, dataUrl, withB64) {
   const conf = visionConf();
   const endpoint = String(((read().settings || {}).cleanEndpoint) || "").trim() || IMAGE_EDIT_ENDPOINT;
-  const params = { n: 1, watermark: false, prompt_extend: false, negative_prompt: CLEAN_HW_NEG };
+  // 注意：qwen-image-2.1 系列不支持 negative_prompt（传了会 400），只有 3.0 系才带
+  const params = { n: 1, watermark: false, prompt_extend: false };
+  if (!/^qwen-image-2\.1/i.test(model)) params.negative_prompt = CLEAN_HW_NEG;
   if (withB64) params.response_format = "b64_json";
   const ac = new AbortController();
   const timer = setTimeout(() => { try { ac.abort(); } catch (_) {} }, 90000);
@@ -5070,8 +5204,8 @@ async function aiRemoveHandwriting(dataUrl) {
       imgUrl = await editImageRequest(model, dataUrl, true);
     } catch (e) {
       if (e.status === 0) throw e;                        // 网络断 / 超时：换模型也没用
-      if (e.status === 400 || e.status === 404) {
-        // 该模型不支持 b64_json（老版本）→ 退回让它返回临时链接再下载
+      if (e.status === 400 || e.status === 404 || e.status === 422) {
+        // 可能只是不支持 b64_json（老版本）→ 退回让它返回临时链接再下载；其它参数类错误换下一个模型
         if (/response_format|b64|InvalidParameter/i.test(e.message || "")) {
           try { imgUrl = await editImageRequest(model, dataUrl, false); }
           catch (e2) { lastErr = e2; continue; }
@@ -5095,6 +5229,12 @@ async function aiRemoveHandwriting(dataUrl) {
   throw lastErr || new Error("去手写失败");
 }
 
+/** 不去手写时（或去手写失败）的兜底裁图：同样裁掉四周空白，别留一大片白边 */
+function collectRawTrimmedDataURL(img, region) {
+  try { return trimmedDataURLFromCanvas(cropRegionToCanvas(img, region, 1400)); }
+  catch (_) { return cropRegionToDataURL(img, region, 1400); }
+}
+
 /** 取第 idx 题「修好去手写」的图（同一题只修一次，结果缓存） */
 async function collectCleanedDataURL(idx) {
   const st = _collectPick;
@@ -5102,9 +5242,11 @@ async function collectCleanedDataURL(idx) {
   if (st.cleanCache.has(idx)) return st.cleanCache.get(idx);
   const it = st.items[idx];
   if (!st.img) st.img = await loadImageDataURL(st.dataUrl);
-  const raw = cropRegionToDataURL(st.img, it.region, 1400);
-  const edited = await aiRemoveHandwriting(raw);
-  const clean = await shrinkImageDataURL(edited, 1400);
+  const raw = cropRegionToCanvas(st.img, it.region, 1400);
+  const editInput = padCanvasForEdit(raw);   // 太扁 / 太小的图补白边再送去擦手写（否则模型会拒收）
+  const edited = await aiRemoveHandwriting(editInput.toDataURL("image/jpeg", 0.92));
+  const editedImg = await loadImageDataURL(edited);
+  const clean = trimmedDataURLFromImage(editedImg, 1400);   // 裁掉白边，只留紧贴印刷体的题目
   st.cleanCache.set(idx, clean);
   return clean;
 }
@@ -5113,7 +5255,7 @@ async function previewPickClean() {
   const st = _collectPick;
   if (!st) return;
   const idx = [...st.picked].filter(i => !st.saved.has(i)).sort((a, b) => a - b)[0];
-  if (idx === undefined) { toast("先点 + 选一道题"); return; }
+  if (idx === undefined) { toast("先点卡片选中一道题"); return; }
   const btn = st.out.querySelector("#qpPreviewClean");
   const old = btn ? btn.textContent : "";
   if (btn) { btn.disabled = true; btn.textContent = "AI 去手写中…"; }
@@ -5152,10 +5294,10 @@ async function saveCollectPicked() {
           catch (e) {
             cleanFail++;
             if (!cleanErr) cleanErr = String((e && e.message) || e);
-            dataUrl = cropRegionToDataURL(st.img, it.region, 1400);
+            dataUrl = collectRawTrimmedDataURL(st.img, it.region);
           }
         } else {
-          dataUrl = cropRegionToDataURL(st.img, it.region, 1400);
+          dataUrl = collectRawTrimmedDataURL(st.img, it.region);
         }
         const pid = uid("photo");
         await mediaPut(pid, dataUrlToBlob(dataUrl));
